@@ -526,8 +526,8 @@ CLANG_TRIPLE=aarch64-linux-gnu-
 CROSS_COMPILE=aarch64-linux-gnu-
 AK3_DIR="$KERDEVDEP/anykernel"
 
-export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-Pox}"
-export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-Poxproject}"
+export KBUILD_BUILD_USER=Pox
+export KBUILD_BUILD_HOST=Kernel
 
 clean_build() {
     log "Cleaning build outputs in $OUT_DIR ..."
