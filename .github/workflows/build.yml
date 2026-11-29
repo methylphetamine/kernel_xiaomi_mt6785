@@ -144,6 +144,19 @@ jobs:
             sleep 10
           done
           echo "Gofile: ${link}"
+          # surface the download link as a GitHub Actions annotation
+          if [[ -n "${link}" ]]; then
+            echo "::notice title=Gofile download::${link}"
+          else
+            echo "::warning title=Gofile::No download page returned; see flashable zip artifact."
+          fi
+          echo "link=${link}" >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null || true
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Gofile"
+              echo "${link:-No download page returned; see kernel-flashable-zip artifact.}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload Image.gz
         uses: actions/upload-artifact@v4
