@@ -249,7 +249,7 @@ apply_variant_patches() {
                 continue
             fi
             log "Applying variant patch: patches/$name.patch"
-            git apply --index "$patch" || {
+            git apply --3way --index "$patch" || git apply --index "$patch" || {
                 err "Failed to apply patches/$name.patch - rebase it onto the current tree."
                 exit 1
             }
