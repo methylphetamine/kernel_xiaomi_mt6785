@@ -3,7 +3,9 @@ name: Build Kernel
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: ['**']
+  pull_request:
+    branches: ['**']
 
 env:
   ARCH: arm64
@@ -14,6 +16,11 @@ env:
   TRB_CLANG_PIN: b0fa406b3f65eae210c60dda2e91dae979e4b3a8
   ANYKERNEL_REPO: https://github.com/cvnertnc/AnyKernel3/
   ANYKERNEL_BRANCH: begonia
+  # ccache: persistent cache directory, cached across runs via actions/cache
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1G
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: file_macro,time_macros,include_file_mtime,include_file_ctime
 
 jobs:
   build:
@@ -27,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential cpio curl flex libelf-dev libssl-dev \
-            libncurses5-dev wget zip unzip git python3 \
+            libncurses5-dev wget zip unzip git python3 ccache \
             libxml2 libxml2-dev zlib1g libtinfo6 libc++1 libc++abi1
 
       - name: Download TRB Clang 18
@@ -39,6 +46,22 @@ jobs:
           echo "CLANG_BIN=$PWD/toolchains/clang/bin" >> $GITHUB_ENV
           toolchains/clang/bin/clang --version | head -1
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ github.ref }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ github.ref }}-
+            ccache-${{ runner.os }}-
+
+      - name: Setup ccache
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size="$CCACHE_MAXSIZE" || true
+          ccache --zero-stats || true
+          echo "ccache configured at $CCACHE_DIR"
+
       - name: Make defconfig
         run: |
           export PATH="$CLANG_BIN:$PATH"
@@ -48,7 +71,7 @@ jobs:
         run: |
           export PATH="$CLANG_BIN:$PATH"
           make -j$(nproc) O=out ARCH=$ARCH \
-            CC="$CLANG_BIN/clang" \
+            CC="ccache $CLANG_BIN/clang" \
             CROSS_COMPILE="$CLANG_BIN/aarch64-linux-gnu-" \
             CROSS_COMPILE_ARM32="$CLANG_BIN/arm-linux-gnueabi-" \
             LD="$CLANG_BIN/ld.lld" \
@@ -58,6 +81,10 @@ jobs:
             OBJDUMP="$CLANG_BIN/llvm-objdump" \
             STRIP="$CLANG_BIN/llvm-strip" \
             LLVM=1 LLVM_IAS=1
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats || true
 
       - name: Clone AnyKernel3
         run: |
