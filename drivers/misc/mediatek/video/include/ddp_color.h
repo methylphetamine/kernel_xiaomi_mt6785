@@ -363,4 +363,15 @@ extern int disp_color_ioctl(enum DISP_MODULE_ENUM module, unsigned int msg,
 void mtk_color_setbypass(enum DISP_MODULE_ENUM module, bool bypass);
 #endif
 
+#define COLOR_MODE_STANDARD    0
+#define COLOR_MODE_REFERENCE   1
+#define COLOR_MODE_VIVID       2
+#define COLOR_MODE_CINEMA_LOG  3
+#define COLOR_MODE_CUSTOM      4
+
+int set_color_mode(int mode);
+int get_color_mode(void);
+int set_color_custom(int sat, int contrast, int brightness, int sat_adj);
+void get_color_custom(int *sat, int *contrast, int *brightness, int *sat_adj);
+
 #endif

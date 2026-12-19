@@ -62,6 +62,13 @@ jobs:
         run: |
           export PATH="$CLANG_BIN:$PATH"
           make O=out ARCH=$ARCH $DEFCONFIG
+          # Same fragments build.sh merges, so this workflow's kernel is not
+          # missing the Pox manager interface or the MIUI compatibility bits.
+          for fragment in pox_core miui; do
+            f="arch/$ARCH/configs/${fragment}.config"
+            [ -f "$f" ] && sh scripts/kconfig/merge_config.sh -m -O out out/.config "$f"
+          done
+          make O=out ARCH=$ARCH olddefconfig
 
       - name: Build kernel
         run: |
@@ -106,15 +113,18 @@ jobs:
           fi
           cd AnyKernel3
           BUILD_TIME=$(date +"%Y%m%d-%H%M")
-          zip -q -r "../kernel-${BUILD_TIME}.zip" .
+          SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "${GITHUB_SHA:0:7}")
+          VARIANT=$(printf '%s' "${GITHUB_REF_NAME:-test}" | tr -c 'A-Za-z0-9._-' '-')
+          ZIP_NAME="Pox-4.14.357-${VARIANT}-${SHORT_SHA}-${BUILD_TIME}.zip"
+          zip -q -r "../${ZIP_NAME}" .
           cd ..
-          echo "ZIP=kernel-${BUILD_TIME}.zip" >> $GITHUB_ENV
+          echo "ZIP=${ZIP_NAME}" >> $GITHUB_ENV
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
           name: kernel-flashable-zip
-          path: kernel-*.zip
+          path: Pox-*.zip
 
       - name: Upload flashable zip to Gofile
         id: gofile
@@ -124,7 +134,7 @@ jobs:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
-          ZIP=$(ls kernel-*.zip | head -1)
+          ZIP="${ZIP:-$(ls Pox-*.zip | head -1)}"
           args=(-F "file=@${ZIP};type=application/zip")
           if [[ -n "${GOFILE_TOKEN:-}" ]]; then
             args+=(-F "token=${GOFILE_TOKEN}")
@@ -142,7 +152,6 @@ jobs:
           echo "Gofile: ${link}"
           # surface the download link as a GitHub Actions annotation
           if [[ -n "${link}" ]]; then
-            echo "::notice title=Gofile download::${link}"
           else
             echo "::warning title=Gofile::No download page returned; see flashable zip artifact."
           fi

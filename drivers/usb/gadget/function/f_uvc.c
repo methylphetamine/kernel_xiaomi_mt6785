@@ -223,7 +223,7 @@ uvc_function_ep0_complete(struct usb_ep *ep, struct usb_request *req)
 		uvc_event->data.length = min_t(unsigned int, req->actual,
 			sizeof(uvc_event->data.data));
 		memcpy(&uvc_event->data.data, req->buf, uvc_event->data.length);
-		v4l2_event_queue(&uvc->vdev, &v4l2_event);
+		v4l2_event_queue(uvc->vdev, &v4l2_event);
 	}
 }
 
@@ -257,7 +257,7 @@ uvc_function_setup(struct usb_function *f, const struct usb_ctrlrequest *ctrl)
 	memset(&v4l2_event, 0, sizeof(v4l2_event));
 	v4l2_event.type = UVC_EVENT_SETUP;
 	memcpy(&uvc_event->req, ctrl, sizeof(uvc_event->req));
-	v4l2_event_queue(&uvc->vdev, &v4l2_event);
+	v4l2_event_queue(uvc->vdev, &v4l2_event);
 
 	return 0;
 }
@@ -312,7 +312,7 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 			memset(&v4l2_event, 0, sizeof(v4l2_event));
 			v4l2_event.type = UVC_EVENT_CONNECT;
 			uvc_event->speed = cdev->gadget->speed;
-			v4l2_event_queue(&uvc->vdev, &v4l2_event);
+			v4l2_event_queue(uvc->vdev, &v4l2_event);
 
 			uvc->state = UVC_STATE_CONNECTED;
 		}
@@ -338,7 +338,7 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 
 		memset(&v4l2_event, 0, sizeof(v4l2_event));
 		v4l2_event.type = UVC_EVENT_STREAMOFF;
-		v4l2_event_queue(&uvc->vdev, &v4l2_event);
+		v4l2_event_queue(uvc->vdev, &v4l2_event);
 
 		uvc->state = UVC_STATE_CONNECTED;
 		return 0;
@@ -361,7 +361,7 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 
 		memset(&v4l2_event, 0, sizeof(v4l2_event));
 		v4l2_event.type = UVC_EVENT_STREAMON;
-		v4l2_event_queue(&uvc->vdev, &v4l2_event);
+		v4l2_event_queue(uvc->vdev, &v4l2_event);
 		return USB_GADGET_DELAYED_STATUS;
 
 	default:
@@ -379,7 +379,7 @@ uvc_function_disable(struct usb_function *f)
 
 	memset(&v4l2_event, 0, sizeof(v4l2_event));
 	v4l2_event.type = UVC_EVENT_DISCONNECT;
-	v4l2_event_queue(&uvc->vdev, &v4l2_event);
+	v4l2_event_queue(uvc->vdev, &v4l2_event);
 
 	uvc->state = UVC_STATE_DISCONNECTED;
 
@@ -415,23 +415,55 @@ uvc_function_disconnect(struct uvc_device *uvc)
  * USB probe and disconnect
  */
 
+static void uvc_device_free(struct kref *ref)
+{
+	kfree(container_of(ref, struct uvc_device, ref));
+}
+
+/* Runs once the node is unregistered and its last file handle is closed */
+static void uvc_vdev_release(struct video_device *vdev)
+{
+	struct uvc_device *uvc = video_get_drvdata(vdev);
+
+	video_device_release(vdev);
+	kref_put(&uvc->ref, uvc_device_free);
+}
+
+static void uvc_v4l2_dev_release(struct v4l2_device *v4l2_dev)
+{
+	kfree(v4l2_dev);
+}
+
 static int
 uvc_register_video(struct uvc_device *uvc)
 {
 	struct usb_composite_dev *cdev = uvc->func.config->cdev;
+	struct video_device *vdev = video_device_alloc();
+	int ret;
+
+	if (!vdev)
+		return -ENOMEM;
 
 	/* TODO reference counting. */
-	uvc->vdev.v4l2_dev = &uvc->v4l2_dev;
-	uvc->vdev.fops = &uvc_v4l2_fops;
-	uvc->vdev.ioctl_ops = &uvc_v4l2_ioctl_ops;
-	uvc->vdev.release = video_device_release_empty;
-	uvc->vdev.vfl_dir = VFL_DIR_TX;
-	uvc->vdev.lock = &uvc->video.mutex;
-	strlcpy(uvc->vdev.name, cdev->gadget->name, sizeof(uvc->vdev.name));
+	vdev->v4l2_dev = uvc->v4l2_dev;
+	vdev->fops = &uvc_v4l2_fops;
+	vdev->ioctl_ops = &uvc_v4l2_ioctl_ops;
+	vdev->release = uvc_vdev_release;
+	vdev->vfl_dir = VFL_DIR_TX;
+	vdev->lock = &uvc->video.mutex;
+	strlcpy(vdev->name, cdev->gadget->name, sizeof(vdev->name));
 
-	video_set_drvdata(&uvc->vdev, uvc);
+	video_set_drvdata(vdev, uvc);
+	uvc->vdev = vdev;
 
-	return video_register_device(&uvc->vdev, VFL_TYPE_GRABBER, -1);
+	kref_get(&uvc->ref);
+	ret = video_register_device(vdev, VFL_TYPE_GRABBER, -1);
+	if (ret < 0) {
+		kref_put(&uvc->ref, uvc_device_free);
+		uvc->vdev = NULL;
+		video_device_release(vdev);
+	}
+	return ret;
 }
 
 #define UVC_COPY_DESCRIPTOR(mem, dst, desc) \
@@ -728,8 +760,18 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	uvc->control_req->complete = uvc_function_ep0_complete;
 	uvc->control_req->context = uvc;
 
-	if (v4l2_device_register(&cdev->gadget->dev, &uvc->v4l2_dev)) {
+	uvc->v4l2_dev = kzalloc(sizeof(*uvc->v4l2_dev), GFP_KERNEL);
+	if (!uvc->v4l2_dev) {
+		ret = -ENOMEM;
+		goto error;
+	}
+	uvc->v4l2_dev->release = uvc_v4l2_dev_release;
+
+	ret = v4l2_device_register(&cdev->gadget->dev, uvc->v4l2_dev);
+	if (ret) {
 		printk(KERN_INFO "v4l2_device_register failed\n");
+		kfree(uvc->v4l2_dev);
+		uvc->v4l2_dev = NULL;
 		goto error;
 	}
 
@@ -748,7 +790,11 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	return 0;
 
 error:
-	v4l2_device_unregister(&uvc->v4l2_dev);
+	if (uvc->v4l2_dev) {
+		v4l2_device_unregister(uvc->v4l2_dev);
+		v4l2_device_put(uvc->v4l2_dev);
+		uvc->v4l2_dev = NULL;
+	}
 
 	if (uvc->control_req)
 		usb_ep_free_request(cdev->gadget->ep0, uvc->control_req);
@@ -864,7 +910,12 @@ static void uvc_free(struct usb_function *f)
 	struct f_uvc_opts *opts = container_of(f->fi, struct f_uvc_opts,
 					       func_inst);
 	--opts->refcnt;
-	kfree(uvc);
+	/*
+	 * An application may still hold the camera open, and its handle uses
+	 * uvc. Removing the function must not wait for it: USB, adb included,
+	 * stays down until we return.
+	 */
+	kref_put(&uvc->ref, uvc_device_free);
 }
 
 static void uvc_unbind(struct usb_configuration *c, struct usb_function *f)
@@ -874,8 +925,17 @@ static void uvc_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	INFO(cdev, "%s\n", __func__);
 
-	video_unregister_device(&uvc->vdev);
-	v4l2_device_unregister(&uvc->v4l2_dev);
+	/* No new ioctl gets past this. Wake a blocked one, then wait it out. */
+	video_unregister_device(uvc->vdev);
+	uvcg_queue_cancel(&uvc->video.queue, 1);
+	mutex_lock(&uvc->video.mutex);
+	uvcg_video_enable(&uvc->video, 0);
+	uvcg_free_buffers(&uvc->video.queue);
+	mutex_unlock(&uvc->video.mutex);
+
+	v4l2_device_unregister(uvc->v4l2_dev);
+	v4l2_device_put(uvc->v4l2_dev);
+	uvc->v4l2_dev = NULL;
 
 	usb_ep_free_request(cdev->gadget->ep0, uvc->control_req);
 	kfree(uvc->control_buf);
@@ -894,6 +954,7 @@ static struct usb_function *uvc_alloc(struct usb_function_instance *fi)
 		return ERR_PTR(-ENOMEM);
 
 	mutex_init(&uvc->video.mutex);
+	kref_init(&uvc->ref);
 	uvc->state = UVC_STATE_DISCONNECTED;
 	opts = fi_to_f_uvc_opts(fi);
 

@@ -13,6 +13,7 @@
  */
 
 #include <linux/errno.h>
+#include <linux/math64.h>
 #include <linux/mutex.h>
 #include <linux/delay.h>
 #include <linux/power_supply.h>
@@ -25,6 +26,7 @@ void mtk_pdc_plugout(struct charger_manager *info)
 	info->pdc.check_impedance = true;
 	info->pdc.pd_cap_max_watt = -1;
 	info->pdc.pd_idx = -1;
+	info->pdc.pd_active_ma = 0;
 	info->pdc.pd_reset_idx = -1;
 	info->pdc.pd_boost_idx = 0;
 	info->pdc.pd_buck_idx = 0;
@@ -266,16 +268,40 @@ int mtk_pdc_get_idx(struct charger_manager *info, int selected_idx,
 	return 0;
 }
 
+static int mtk_pdc_target_ma(struct charger_manager *info, int idx)
+{
+	extern int pox_fast_charge_get(void);
+	extern int pox_charge_watt_get(void);
+	extern int pox_pd_max_watt_get(void);
+	struct adapter_power_cap *cap = &info->pdc.cap;
+	int target_watt;
+	int target_ma;
+
+	if (idx < 0 || idx >= cap->nr || cap->max_mv[idx] <= 0)
+		return 0;
+
+	target_watt = pox_fast_charge_get() ? pox_charge_watt_get() : 10;
+	target_watt = min(target_watt, pox_pd_max_watt_get());
+	target_ma = div_u64((u64)target_watt * 1000000, cap->max_mv[idx]);
+
+	return min((int)cap->ma[idx], target_ma);
+}
+
 int mtk_pdc_setup(struct charger_manager *info, int idx)
 {
-	int ret = -100;
+	int ret = MTK_ADAPTER_OK;
 	unsigned int mivr;
 	unsigned int oldmivr = 4600000;
 	unsigned int oldmA = 3000000;
 	bool chg2_chip_enabled = false;
 	bool force_update = false;
+	int req_ma;
 
 	struct mtk_pdc *pd = &info->pdc;
+
+	req_ma = mtk_pdc_target_ma(info, idx);
+	if (req_ma <= 0)
+		return -EINVAL;
 
 	if (pd->pd_idx == idx) {
 		charger_dev_get_mivr(info->chg1_dev, &oldmivr);
@@ -298,7 +324,7 @@ int mtk_pdc_setup(struct charger_manager *info, int idx)
 		}
 	}
 
-	if (pd->pd_idx != idx || force_update) {
+	if (pd->pd_idx != idx || pd->pd_active_ma != req_ma || force_update) {
 		if (pd->cap.max_mv[idx] > 5000)
 			charger_enable_vbus_ovp(info, false);
 		else
@@ -311,30 +337,32 @@ int mtk_pdc_setup(struct charger_manager *info, int idx)
 		charger_dev_get_input_current(info->chg1_dev, &oldmA);
 		oldmA = oldmA / 1000;
 
-		if (info->data.parallel_vbus && (oldmA * 2 > pd->cap.ma[idx])) {
+		if (info->data.parallel_vbus && (oldmA * 2 > req_ma)) {
 			charger_dev_set_input_current(info->chg1_dev,
-					pd->cap.ma[idx] * 1000 / 2);
+					req_ma * 1000 / 2);
 			charger_dev_set_input_current(info->chg2_dev,
-					pd->cap.ma[idx] * 1000 / 2);
+					req_ma * 1000 / 2);
 		} else if (info->data.parallel_vbus == false &&
-			(oldmA > pd->cap.ma[idx]))
+			(oldmA > req_ma))
 			charger_dev_set_input_current(info->chg1_dev,
-						pd->cap.ma[idx] * 1000);
+						req_ma * 1000);
 
 		ret = adapter_dev_set_cap(info->pd_adapter, MTK_PD,
-			pd->cap.max_mv[idx], pd->cap.ma[idx]);
+			pd->cap.max_mv[idx], req_ma);
 
 		if (ret == MTK_ADAPTER_OK) {
+			pd->pd_idx = idx;
+			pd->pd_active_ma = req_ma;
 			if (info->data.parallel_vbus &&
-				(oldmA * 2 < pd->cap.ma[idx])) {
+				(oldmA * 2 < req_ma)) {
 				charger_dev_set_input_current(info->chg1_dev,
-						pd->cap.ma[idx] * 1000 / 2);
+						req_ma * 1000 / 2);
 				charger_dev_set_input_current(info->chg2_dev,
-						pd->cap.ma[idx] * 1000 / 2);
+						req_ma * 1000 / 2);
 			} else if (info->data.parallel_vbus == false &&
-				(oldmA < pd->cap.ma[idx]))
+				(oldmA < req_ma))
 				charger_dev_set_input_current(info->chg1_dev,
-						pd->cap.ma[idx] * 1000);
+						req_ma * 1000);
 
 			if ((pd->cap.max_mv[idx] - PD_VBUS_IR_DROP_THRESHOLD)
 				> mivr)
@@ -344,29 +372,29 @@ int mtk_pdc_setup(struct charger_manager *info, int idx)
 			mtk_pdc_set_mivr(info, mivr * 1000);
 		} else {
 			if (info->data.parallel_vbus &&
-				(oldmA * 2 > pd->cap.ma[idx])) {
+				(oldmA * 2 > req_ma)) {
 				charger_dev_set_input_current(info->chg1_dev,
 						oldmA * 1000 / 2);
 				charger_dev_set_input_current(info->chg2_dev,
 						oldmA * 1000 / 2);
 			} else if (info->data.parallel_vbus == false &&
-				(oldmA > pd->cap.ma[idx]))
+				(oldmA > req_ma))
 				charger_dev_set_input_current(info->chg1_dev,
 					oldmA * 1000);
 
 			mtk_pdc_set_mivr(info, oldmivr);
 		}
 
-		mtk_pdc_get_idx(info, idx, &pd->pd_boost_idx, &pd->pd_buck_idx);
+		if (ret == MTK_ADAPTER_OK)
+			mtk_pdc_get_idx(info, idx, &pd->pd_boost_idx, &pd->pd_buck_idx);
 
 		msleep(info->data.set_cap_delay);
 	}
 
 	chr_err("[%s]idx:%d:%d:%d:%d vbus:%d cur:%d ret:%d\n", __func__,
 		pd->pd_idx, idx, pd->pd_boost_idx, pd->pd_buck_idx,
-		pd->cap.max_mv[idx], pd->cap.ma[idx], ret);
+		pd->cap.max_mv[idx], req_ma, ret);
 
-	pd->pd_idx = idx;
 
 	return ret;
 }
@@ -559,8 +587,10 @@ int mtk_pdc_get_setting(struct charger_manager *info, int *newvbus, int *newcur,
 		buck = false;
 	}
 
+	if (*newidx < 0 || *newidx >= cap->nr)
+		return -1;
 	*newvbus = cap->max_mv[*newidx];
-	*newcur = cap->ma[*newidx];
+	*newcur = mtk_pdc_target_ma(info, *newidx);
 
 	chr_err("[%s]watt:%d,%d,%d up:%d,%d vbus:%d ibus:%d, mivr:%d,%d\n",
 		__func__,
@@ -577,8 +607,10 @@ int mtk_pdc_get_setting(struct charger_manager *info, int *newvbus, int *newcur,
 reset:
 	mtk_pdc_reset(info);
 	*newidx = pd->pd_reset_idx;
+	if (*newidx < 0 || *newidx >= cap->nr)
+		return -1;
 	*newvbus = cap->max_mv[*newidx];
-	*newcur = cap->ma[*newidx];
+	*newcur = mtk_pdc_target_ma(info, *newidx);
 
 	return 0;
 }
@@ -606,6 +638,7 @@ bool mtk_pdc_init(struct charger_manager *info)
 	info->pdc.check_impedance = true;
 	info->pdc.pd_cap_max_watt = -1;
 	info->pdc.pd_idx = -1;
+	info->pdc.pd_active_ma = 0;
 	info->pdc.pd_reset_idx = -1;
 	info->pdc.pd_boost_idx = 0;
 	info->pdc.pd_buck_idx = 0;

@@ -594,6 +594,15 @@ static void fbt_set_ultra_rescue_locked(int input)
 	xgf_trace("fpsgo set ultra_rescue %d", input);
 }
 
+int fbt_cpu_set_ultra_rescue(int enable)
+{
+	mutex_lock(&fbt_mlock);
+	fbt_set_ultra_rescue_locked(enable);
+	mutex_unlock(&fbt_mlock);
+	return 0;
+}
+EXPORT_SYMBOL(fbt_cpu_set_ultra_rescue);
+
 static void fbt_recal_loading(int isolate);
 static void fbt_set_isolation_locked(int input)
 {

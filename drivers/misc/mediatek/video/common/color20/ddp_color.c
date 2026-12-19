@@ -137,6 +137,175 @@ u4ColorLUT:0
 #endif
 };
 
+/*
+ * One row per color mode (all fields are *index numbers* into the ramps of
+ * g_Color_Index below).
+ *   sat / contrast / brightness : index 4 == unity (no processing)
+ *   sat_adj                     : 0 == per-tone saturation adjustment disabled
+ *   hue (fixed)                 : 9 == neutral
+ *
+ * u4SHPGain is deliberately not part of the profile: on this platform it is a
+ * TDSHP index that only userspace (DISP_IOCTL_SET_TDSHPINDEX/TDSHP_FLAG) turns
+ * into sharpening registers, so the kernel keeps the vendor value.
+ */
+struct pox_pq_profile {
+	unsigned int sat;
+	unsigned int contrast;
+	unsigned int brightness;
+	unsigned int sat_adj;
+};
+
+static struct pox_pq_profile pox_pq_profiles[] = {
+	/*
+	 * 0 - STANDARD: panel-native reference, zero digital processing.
+	 * 1 - REFERENCE (calibrated D65 / default): identical by design - an
+	 *     accuracy profile *must not* add processing, and a real adaptive
+	 *     white point would need the ambient light sensor + CCORR, which is
+	 *     ROM scope.  Keeping both neutral also means the boot state is
+	 *     bit-identical to the previous flat-table behaviour.
+	 */
+	{ .sat = 4, .contrast = 4, .brightness = 4, .sat_adj = 0 },
+	{ .sat = 4, .contrast = 4, .brightness = 4, .sat_adj = 0 },
+	/*
+	 * 2 - VIVID: +28% saturation and +12.5% contrast, brightness offset and
+	 *     the per-tone stages left neutral so whites never clip.
+	 */
+	{ .sat = 7, .contrast = 6, .brightness = 4, .sat_adj = 0 },
+	/*
+	 * 3 - CINEMA_LOG / flat cinema preview: -19% saturation, -12.5% contrast
+	 *     and a small shadow lift (+3.1%) to emulate a log view transform,
+	 *     still bounded so that the UI does not become unusable.
+	 */
+	{ .sat = 2, .contrast = 2, .brightness = 6, .sat_adj = 0 },
+	/*
+	 * 4 - CUSTOM: user-defined profile (defaults to neutral before customization)
+	 */
+	{ .sat = 4, .contrast = 4, .brightness = 4, .sat_adj = 0 },
+};
+
+#define POX_PQ_MODE_COUNT (sizeof(pox_pq_profiles) / sizeof(pox_pq_profiles[0]))
+#define POX_PQ_MODE_DEFAULT COLOR_MODE_REFERENCE
+#define POX_PQ_SAT_ADJ_CNT 4
+#define POX_PQ_HUE_ADJ_CNT 4
+#define POX_PQ_HUE_NEUTRAL 9
+
+static int current_color_mode = POX_PQ_MODE_DEFAULT;
+static DEFINE_MUTEX(g_pox_color_mode_lock);
+
+/* Defined below, after the COLOR_TOTAL_MODULE_NUM / clock-state definitions. */
+static void pox_pq_apply_to_hw(void);
+
+static void pox_pq_apply_profile(struct DISP_PQ_PARAM *p,
+				 const struct pox_pq_profile *prof)
+{
+	int i;
+
+	p->u4SatGain = prof->sat;
+	p->u4Contrast = prof->contrast;
+	p->u4Brightness = prof->brightness;
+	p->u4PartialY = 0;
+	for (i = 0; i < POX_PQ_SAT_ADJ_CNT; i++)
+		p->u4SatAdj[i] = prof->sat_adj;
+	for (i = 0; i < POX_PQ_HUE_ADJ_CNT; i++)
+		p->u4HueAdj[i] = POX_PQ_HUE_NEUTRAL;
+#if defined(COLOR_3_0)
+	p->u4ColorLUT = 0;
+#endif
+}
+
+int set_color_mode(int mode)
+{
+	const struct pox_pq_profile *prof;
+
+	if (mode < 0 || mode >= (int)POX_PQ_MODE_COUNT)
+		return -EINVAL;
+
+	prof = &pox_pq_profiles[mode];
+
+	mutex_lock(&g_pox_color_mode_lock);
+
+	pox_pq_apply_profile(&g_Color_Param[0], prof);
+	/* COLOR1 exists on MT6799 only, keep both ids consistent anyway. */
+	g_Color_Param[1] = g_Color_Param[0];
+	g_Color_Param[1].u4Ccorr = 1;
+
+	/* The camera / gallery staging sets follow the active profile. */
+	pox_pq_apply_profile(&g_Color_Cam_Param, prof);
+	g_Color_Cam_Param.u4Ccorr = 2;
+	pox_pq_apply_profile(&g_Color_Gal_Param, prof);
+	g_Color_Gal_Param.u4Ccorr = 3;
+
+	current_color_mode = mode;
+
+	mutex_unlock(&g_pox_color_mode_lock);
+
+	/*
+	 * Push it to the hardware now.  The COLOR engine is only reprogrammed
+	 * when the display path is started, so without this the new profile would
+	 * stay in RAM until the next screen off/on - which is exactly why these
+	 * color modes used to look like a no-op.
+	 */
+	pox_pq_apply_to_hw();
+
+	pr_info("[COLOR] profile -> mode %d (sat %u, contrast %u, brightness %u, sat_adj %u)\n",
+		mode, prof->sat, prof->contrast, prof->brightness, prof->sat_adj);
+
+	return 0;
+}
+EXPORT_SYMBOL(set_color_mode);
+
+int get_color_mode(void)
+{
+	return current_color_mode;
+}
+EXPORT_SYMBOL(get_color_mode);
+
+int set_color_custom(int sat, int contrast, int brightness, int sat_adj)
+{
+	if (sat < 0)
+		sat = 0;
+	else if (sat > (GLOBAL_SAT_SIZE - 1))
+		sat = GLOBAL_SAT_SIZE - 1;
+
+	if (contrast < 0)
+		contrast = 0;
+	else if (contrast > (CONTRAST_SIZE - 1))
+		contrast = CONTRAST_SIZE - 1;
+
+	if (brightness < 0)
+		brightness = 0;
+	else if (brightness > (BRIGHTNESS_SIZE - 1))
+		brightness = BRIGHTNESS_SIZE - 1;
+
+	if (sat_adj < 0)
+		sat_adj = 0;
+	else if (sat_adj > (COLOR_TUNING_INDEX - 1))
+		sat_adj = COLOR_TUNING_INDEX - 1;
+
+	mutex_lock(&g_pox_color_mode_lock);
+	pox_pq_profiles[COLOR_MODE_CUSTOM].sat = (unsigned int)sat;
+	pox_pq_profiles[COLOR_MODE_CUSTOM].contrast = (unsigned int)contrast;
+	pox_pq_profiles[COLOR_MODE_CUSTOM].brightness = (unsigned int)brightness;
+	pox_pq_profiles[COLOR_MODE_CUSTOM].sat_adj = (unsigned int)sat_adj;
+	mutex_unlock(&g_pox_color_mode_lock);
+
+	return set_color_mode(COLOR_MODE_CUSTOM);
+}
+EXPORT_SYMBOL(set_color_custom);
+
+void get_color_custom(int *sat, int *contrast, int *brightness, int *sat_adj)
+{
+	if (sat)
+		*sat = (int)pox_pq_profiles[COLOR_MODE_CUSTOM].sat;
+	if (contrast)
+		*contrast = (int)pox_pq_profiles[COLOR_MODE_CUSTOM].contrast;
+	if (brightness)
+		*brightness = (int)pox_pq_profiles[COLOR_MODE_CUSTOM].brightness;
+	if (sat_adj)
+		*sat_adj = (int)pox_pq_profiles[COLOR_MODE_CUSTOM].sat_adj;
+}
+EXPORT_SYMBOL(get_color_custom);
+
 static struct DISP_PQ_DC_PARAM g_PQ_DC_Param = {
 param:
 	{
@@ -1800,6 +1969,25 @@ void DpEngine_COLORonConfig(enum DISP_MODULE_ENUM module, void *__cmdq)
 		}
 	}
 #endif
+}
+
+static void color_trigger_refresh(enum DISP_MODULE_ENUM module);
+
+static void pox_pq_apply_to_hw(void)
+{
+	enum DISP_MODULE_ENUM module = DISP_MODULE_COLOR0;
+
+	if (atomic_read(&g_color_is_clock_on[index_of_color(module)]) != 1) {
+		/*
+		 * Display powered down: keep the params in RAM, they are picked
+		 * up by _color_start() when the display is enabled again.
+		 */
+		return;
+	}
+
+	DpEngine_COLORonInit(module, NULL);
+	DpEngine_COLORonConfig(module, NULL);
+	color_trigger_refresh(module);
 }
 
 static void color_write_hw_reg(enum DISP_MODULE_ENUM module,

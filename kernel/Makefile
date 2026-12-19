@@ -126,13 +126,28 @@ obj-$(CONFIG_HAS_IOMEM) += memremap.o
 $(obj)/configs.o: $(obj)/config_data.h
 
 targets += config_data.gz
-$(obj)/config_data.gz: arch/arm64/configs/stock_defconfig FORCE
+$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE
 	$(call if_changed,gzip)
 
       filechk_ikconfiggz = (echo "static const char kernel_config_data[] __used = MAGIC_START"; cat $< | scripts/basic/bin2c; echo "MAGIC_END;")
 targets += config_data.h
 $(obj)/config_data.h: $(obj)/config_data.gz FORCE
 	$(call filechk,ikconfiggz)
+
+# The OEM stock configuration, reported to MIUI/HyperOS through
+# /proc/config.gz so it does not warn about a "different" kernel.
+ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+$(obj)/configs.o: $(obj)/config_data_stock.h
+
+targets += config_data_stock.gz
+$(obj)/config_data_stock.gz: $(srctree)/arch/$(SRCARCH)/configs/stock_defconfig FORCE
+	$(call if_changed,gzip)
+
+      filechk_ikconfiggz_stock = (echo "static const char kernel_config_data_stock[] __used = MAGIC_START"; cat $< | scripts/basic/bin2c; echo "MAGIC_END;")
+targets += config_data_stock.h
+$(obj)/config_data_stock.h: $(obj)/config_data_stock.gz FORCE
+	$(call filechk,ikconfiggz_stock)
+endif
 
 $(obj)/kheaders.o: $(obj)/kheaders_data.tar.xz
 

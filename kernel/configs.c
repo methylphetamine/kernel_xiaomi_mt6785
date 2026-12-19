@@ -46,11 +46,55 @@
 #define MAGIC_START	"IKCFG_ST"
 #define MAGIC_END	"IKCFG_ED"
 #include "config_data.h"
+#ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+#include "config_data_stock.h"
+#endif
 
 
 #define MAGIC_SIZE (sizeof(MAGIC_START) - 1)
 #define kernel_config_data_size \
 	(sizeof(kernel_config_data) - 1 - MAGIC_SIZE * 2)
+
+#ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+#define kernel_config_data_stock_size \
+	(sizeof(kernel_config_data_stock) - 1 - MAGIC_SIZE * 2)
+
+/*
+ * MIUI/HyperOS compares /proc/config.gz with the OEM stock configuration and
+ * warns ("internal problem with your device") when they differ. Serve the
+ * stock config at the usual path and the real one at /proc/config.real.gz.
+ * pox_config_stock=0 on the command line swaps them for debugging.
+ */
+static bool pox_config_stock = true;
+
+static int __init pox_config_stock_setup(char *str)
+{
+	pox_config_stock = simple_strtoul(str, NULL, 0) != 0;
+	return 1;
+}
+__setup("pox_config_stock=", pox_config_stock_setup);
+
+static inline const char *ikconfig_data(void)
+{
+	return pox_config_stock ? kernel_config_data_stock : kernel_config_data;
+}
+
+static inline size_t ikconfig_data_size(void)
+{
+	return pox_config_stock ? kernel_config_data_stock_size
+				: kernel_config_data_size;
+}
+#else
+static inline const char *ikconfig_data(void)
+{
+	return kernel_config_data;
+}
+
+static inline size_t ikconfig_data_size(void)
+{
+	return kernel_config_data_size;
+}
+#endif
 
 #ifdef CONFIG_IKCONFIG_PROC
 
@@ -59,8 +103,8 @@ ikconfig_read_current(struct file *file, char __user *buf,
 		      size_t len, loff_t * offset)
 {
 	return simple_read_from_buffer(buf, len, offset,
-				       kernel_config_data + MAGIC_SIZE,
-				       kernel_config_data_size);
+				       ikconfig_data() + MAGIC_SIZE,
+				       ikconfig_data_size());
 }
 
 static const struct file_operations ikconfig_file_ops = {
@@ -68,6 +112,24 @@ static const struct file_operations ikconfig_file_ops = {
 	.read = ikconfig_read_current,
 	.llseek = default_llseek,
 };
+
+#ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+/* The configuration this kernel was really built with. */
+static ssize_t
+ikconfig_read_real(struct file *file, char __user *buf,
+		   size_t len, loff_t * offset)
+{
+	return simple_read_from_buffer(buf, len, offset,
+				       kernel_config_data + MAGIC_SIZE,
+				       kernel_config_data_size);
+}
+
+static const struct file_operations ikconfig_real_file_ops = {
+	.owner = THIS_MODULE,
+	.read = ikconfig_read_real,
+	.llseek = default_llseek,
+};
+#endif
 
 static int __init ikconfig_init(void)
 {
@@ -79,7 +141,14 @@ static int __init ikconfig_init(void)
 	if (!entry)
 		return -ENOMEM;
 
-	proc_set_size(entry, kernel_config_data_size);
+	proc_set_size(entry, ikconfig_data_size());
+
+#ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+	entry = proc_create("config.real.gz", S_IFREG | S_IRUGO, NULL,
+			    &ikconfig_real_file_ops);
+	if (entry)
+		proc_set_size(entry, kernel_config_data_size);
+#endif
 
 	return 0;
 }
@@ -87,6 +156,9 @@ static int __init ikconfig_init(void)
 static void __exit ikconfig_cleanup(void)
 {
 	remove_proc_entry("config.gz", NULL);
+#ifdef CONFIG_IKCONFIG_STOCK_DEFCONFIG
+	remove_proc_entry("config.real.gz", NULL);
+#endif
 }
 
 module_init(ikconfig_init);

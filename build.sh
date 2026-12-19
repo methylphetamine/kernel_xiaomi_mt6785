@@ -546,6 +546,13 @@ distclean_build() {
 merge_config_fragments() {
     [[ -f "$OUT_DIR/.config" ]] || return 0
 
+    # Pox core features: manager nodes, USB gadget functions, NoMount.
+    if [[ -f "$ROOT_DIR/arch/arm64/configs/pox_core.config" ]]; then
+        log "Merging Pox core config fragment..."
+        sh "$ROOT_DIR/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" \
+            "$OUT_DIR/.config" "$ROOT_DIR/arch/arm64/configs/pox_core.config" >/dev/null
+    fi
+
     # Droidspaces-OSS: container support fragment, when the tree ships one.
     if [[ -f "$ROOT_DIR/arch/arm64/configs/droidspaces.config" ]]; then
         log "Merging Droidspaces config fragment..."
@@ -553,10 +560,9 @@ merge_config_fragments() {
             "$OUT_DIR/.config" "$ROOT_DIR/arch/arm64/configs/droidspaces.config" >/dev/null
     fi
 
-    # MIUI/HyperOS overlay: the variant patch adds this fragment; merge it into
-    # whichever root defconfig was selected (user/bakasu/apatch).
-    if [[ -f "$ROOT_DIR/arch/arm64/configs/miui.config" ]] && \
-       [[ "$VERSION_NAME" == *MIUI* || "$VARIANT" == *miui* || "$VARIANT" == *hyperos* ]]; then
+    # MIUI/HyperOS compatibility: part of every build, so root defconfigs get it
+    # too. The vendor WLAN driver needs it and it is harmless on AOSP ROMs.
+    if [[ -f "$ROOT_DIR/arch/arm64/configs/miui.config" ]]; then
         log "Merging MIUI/HyperOS config fragment..."
         sh "$ROOT_DIR/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" \
             "$OUT_DIR/.config" "$ROOT_DIR/arch/arm64/configs/miui.config" >/dev/null

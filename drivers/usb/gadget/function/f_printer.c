@@ -1331,6 +1331,8 @@ static struct usb_function_instance *gprinter_alloc_inst(void)
 		return ERR_PTR(-ENOMEM);
 
 	mutex_init(&opts->lock);
+	/* 0 queues no requests, so no data moves until userspace sets q_len */
+	opts->q_len = 10;
 	opts->func_inst.free_func_inst = gprinter_free_inst;
 	ret = &opts->func_inst;
 
@@ -1484,7 +1486,7 @@ static int gprinter_setup(int count)
 	int status;
 	dev_t devt;
 
-	usb_gadget_class = class_create(THIS_MODULE, "usb_printer_gadget");
+	usb_gadget_class = class_create(THIS_MODULE, "pox_printer_gadget");
 	if (IS_ERR(usb_gadget_class)) {
 		status = PTR_ERR(usb_gadget_class);
 		usb_gadget_class = NULL;

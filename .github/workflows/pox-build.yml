@@ -118,7 +118,6 @@ jobs:
           if [[ -n "${folder:-}" && -n "${code:-}" ]]; then
             echo "folder=${folder}" >> "$GITHUB_OUTPUT"
             echo "link=https://gofile.io/d/${code}" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Gofile folder::https://gofile.io/d/${code}"
             printf '### Gofile folder (root=all)\nhttps://gofile.io/d/%s\n' "${code}" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::Gofile folder creation failed; zips upload to root."
@@ -265,7 +264,6 @@ jobs:
           echo "Gofile: ${link}"
           # surface the Gofile link as an Actions annotation + job summary
           if [[ -n "${link}" ]]; then
-            echo "::notice title=Gofile download::${link}"
             if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
               printf '### Gofile\n%s\n' "${link}" >> "$GITHUB_STEP_SUMMARY"
               if [[ -n "${GOFILE_FOLDER_LINK:-}" ]]; then

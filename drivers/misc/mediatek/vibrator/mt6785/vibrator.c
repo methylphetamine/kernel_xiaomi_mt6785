@@ -130,6 +130,34 @@ void vibr_power_set(void)
 #endif
 }
 
+int pox_vibrator_strength_get(void)
+{
+	struct vibrator_hw *hw = get_cust_vibrator_dtsi();
+
+	if (hw)
+		return hw->vib_vol;
+	return 5;
+}
+EXPORT_SYMBOL(pox_vibrator_strength_get);
+
+int pox_vibrator_strength_set(int vol)
+{
+	struct vibrator_hw *hw = get_cust_vibrator_dtsi();
+
+	if (vol < 0)
+		vol = 0;
+	if (vol > 0x0D)
+		vol = 0x0D;
+	if (hw) {
+		hw->vib_vol = vol;
+		vibr_power_set();
+		pr_info("Vibrator strength voltage set to 0x%02x\n", vol);
+		return 0;
+	}
+	return -ENODEV;
+}
+EXPORT_SYMBOL(pox_vibrator_strength_set);
+
 struct vibrator_hw *mt_get_cust_vibrator_hw(void)
 {
 	struct vibrator_hw *hw = get_cust_vibrator_dtsi();
