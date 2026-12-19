@@ -469,7 +469,7 @@ int _charger_manager_set_input_current_limit(struct charger_manager *info,
 			pdata->thermal_input_current_limit = input_current;
 		}
 
-		chr_err("%s: idx:%d en:%d\n", __func__, idx, input_current);
+		chr_info("%s: idx:%d en:%d\n", __func__, idx, input_current);
 		_mtk_charger_change_current_setting(info);
 		_wake_up_charger(info);
 		return 0;
@@ -501,7 +501,7 @@ int charger_manager_set_charging_current_limit(
 			return -ENOTSUPP;
 
 		pdata->thermal_charging_current_limit = charging_current;
-		chr_err("%s: dev:%s idx:%d en:%d\n", __func__,
+		chr_info("%s: dev:%s idx:%d en:%d\n", __func__,
 			dev_name(consumer->dev), idx, charging_current);
 		_mtk_charger_change_current_setting(info);
 		_wake_up_charger(info);
@@ -595,7 +595,10 @@ int charger_manager_get_zcv(struct charger_consumer *consumer, int idx, u32 *uV)
 	} else {
 		chr_err("%s info is null\n", __func__);
 	}
-	chr_err("%s zcv:%d ret:%d\n", __func__, *uV, ret);
+	if (ret < 0)
+		chr_err("%s: get zcv failed: ret=%d\n", __func__, ret);
+	else
+		chr_info("%s zcv:%d\n", __func__, *uV);
 
 	return 0;
 }
@@ -1799,6 +1802,13 @@ static void mtk_chg_get_tchg(struct charger_manager *info)
 	}
 }
 
+/* Smart Battery Guard & Direct Power Bypass state */
+static int g_battery_bypass_mode;      /* 0 = normal charging, 1 = direct bypass power */
+static int g_battery_charge_limit = 100;   /* default 100% (limit disabled, charges to 100) */
+static int g_battery_thermal_guard;    /* 0 = disabled by default (JEITA handles thermal regulation) */
+static int g_battery_temp_limit = 460;     /* 46.0°C thermal ceiling if thermal guard manually enabled */
+static int g_battery_bypass_reason;   /* 0=none, 1=manual, 2=cap_limit, 3=thermal */
+
 static void charger_check_status(struct charger_manager *info)
 {
 	bool charging = true;
@@ -1869,6 +1879,75 @@ static void charger_check_status(struct charger_manager *info)
 		goto stop_charging;
 	}
 
+	/* Smart Battery Guard & Direct Power Bypass Evaluation.
+	 * Pox health-adaptive + anti-spike: all features kept (manual
+	 * bypass, 50..100 cap with 5% hysteresis, thermal guard with 2C
+	 * hysteresis). Overrides only in dangerous regions to stop
+	 * VSYS droop freezes and over-voltage swelling:
+	 * - vbat>4450mV: stop charging (OVP spike guard, 50mV hysteresis)
+	 * - vbat<3300mV or uisoc<20: force charging, ignore bypass
+	 *   (UVLO/brownout guard, prevents call/game reboot freeze)
+	 * - uisoc>30 but vbat<3500mV: weak/aged high-ESR sag -> force
+	 *   gentle charging, no bypass flapping (smooth experience)
+	 * Hysteresis on every override stops power-path oscillation
+	 * that causes current spikes and UI freezes. */
+	{
+		int uisoc = battery_get_uisoc();
+		int vbat = battery_get_bat_voltage(); /* mV */
+		static bool vhigh_hold, vlow_hold, lowsoc_hold, weak_hold;
+
+		if (vbat > 4450)
+			vhigh_hold = true;
+		else if (vbat < 4400)
+			vhigh_hold = false;
+
+		if (vbat < 3300)
+			vlow_hold = true;
+		else if (vbat > 3350)
+			vlow_hold = false;
+
+		if (uisoc < 20)
+			lowsoc_hold = true;
+		else if (uisoc > 22)
+			lowsoc_hold = false;
+
+		if (uisoc > 30 && vbat < 3500)
+			weak_hold = true;
+		else if (vbat > 3600 || uisoc <= 30)
+			weak_hold = false;
+
+		if (vhigh_hold) {
+			charging = false;
+			g_battery_bypass_reason = 3; /* Over-voltage guard */
+			pr_warn_ratelimited("[POX_BATT] health guard: VBAT %dmV over-voltage, charging held off\n", vbat);
+		} else if (vlow_hold || lowsoc_hold) {
+			charging = true;
+			g_battery_bypass_reason = 0; /* UVLO guard: keep VSYS supported */
+			if (g_battery_bypass_mode)
+				pr_warn_ratelimited("[POX_BATT] health guard: soc %d vbat %dmV low, bypass deferred to avoid brownout freeze\n", uisoc, vbat);
+		} else if (weak_hold) {
+			charging = true;
+			g_battery_bypass_reason = 0; /* Aged/high-ESR sag: gentle charge, no path flapping */
+			if (g_battery_bypass_mode)
+				pr_warn_ratelimited("[POX_BATT] health guard: weak sag soc %d vbat %dmV, bypass deferred for smooth power\n", uisoc, vbat);
+		} else if (g_battery_bypass_mode) {
+			charging = false;
+			g_battery_bypass_reason = 1; /* Manual Direct Power Bypass */
+		} else if (g_battery_charge_limit < 100 && uisoc >= g_battery_charge_limit) {
+			charging = false;
+			g_battery_bypass_reason = 2; /* Charge Limit Cap Reached */
+		} else if (g_battery_bypass_reason == 2 && uisoc > (g_battery_charge_limit - 5)) {
+			charging = false; /* Maintain bypass until 5% hysteresis drop */
+		} else if (g_battery_thermal_guard && temperature >= g_battery_temp_limit) {
+			charging = false;
+			g_battery_bypass_reason = 3; /* Thermal Guard Active */
+		} else if (g_battery_bypass_reason == 3 && temperature > (g_battery_temp_limit - 20)) {
+			charging = false; /* Maintain until cooled down by 2.0°C */
+		} else {
+			g_battery_bypass_reason = 0;
+		}
+	}
+
 	if (info->cmd_discharging)
 		charging = false;
 	if (info->safety_timeout)
@@ -1913,28 +1992,29 @@ static void kpoc_power_off_check(struct charger_manager *info)
 static int charger_pm_event(struct notifier_block *notifier,
 			unsigned long pm_event, void *unused)
 {
-	struct timespec now;
-
 	switch (pm_event) {
 	case PM_SUSPEND_PREPARE:
 		pinfo->is_suspend = true;
+		/*
+		 * The charger poll alarm is armed with a short fuse (10-20 s).
+		 * If it is still pending when the PM core reaches alarmtimer,
+		 * alarmtimer_suspend() returns -EBUSY (any alarm less than 2 s
+		 * away) and the whole system suspend is aborted.  That abort is
+		 * what interrupts the display self-refresh/repaint handshake.
+		 * Drop the alarm before device suspend; the charger thread will
+		 * arm it again after resume for the next poll.
+		 */
+		alarm_cancel(&pinfo->charger_timer);
 		chr_debug("%s: enter PM_SUSPEND_PREPARE\n", __func__);
 		break;
 	case PM_POST_SUSPEND:
 		pinfo->is_suspend = false;
 		chr_debug("%s: enter PM_POST_SUSPEND\n", __func__);
-		get_monotonic_boottime(&now);
-
-		if (timespec_compare(&now, &pinfo->endtime) >= 0 &&
-			pinfo->endtime.tv_sec != 0 &&
-			pinfo->endtime.tv_nsec != 0) {
-			chr_err("%s: alarm timeout, wake up charger\n",
-				__func__);
-			__pm_relax(&pinfo->charger_wakelock);
-			pinfo->endtime.tv_sec = 0;
-			pinfo->endtime.tv_nsec = 0;
-			_wake_up_charger(pinfo);
-		}
+		/*
+		 * The poll alarm was cancelled above, so always run the charger
+		 * now: it checks the battery again and re-arms the alarm.
+		 */
+		_wake_up_charger(pinfo);
 		break;
 	default:
 		break;
@@ -1970,6 +2050,11 @@ static void mtk_charger_start_timer(struct charger_manager *info)
 {
 	struct timespec time, time_now;
 	ktime_t ktime;
+
+	/* Never leave a wakeup alarm armed across a system suspend attempt,
+	 * see charger_pm_event(PM_SUSPEND_PREPARE). */
+	if (info->is_suspend)
+		return;
 
 	get_monotonic_boottime(&time_now);
 	time.tv_sec = info->polling_interval;
@@ -2393,7 +2478,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		>= 0) {
 		info->data.temp_t4_thres = val;
 	} else {
-		chr_err("use default TEMP_T4_THRES:%d\n",
+		chr_info("use default TEMP_T4_THRES:%d\n",
 			TEMP_T4_THRES);
 		info->data.temp_t4_thres = TEMP_T4_THRES;
 	}
@@ -2402,7 +2487,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		>= 0) {
 		info->data.temp_t4_thres_minus_x_degree = val;
 	} else {
-		chr_err("use default TEMP_T4_THRES_MINUS_X_DEGREE:%d\n",
+		chr_info("use default TEMP_T4_THRES_MINUS_X_DEGREE:%d\n",
 			TEMP_T4_THRES_MINUS_X_DEGREE);
 		info->data.temp_t4_thres_minus_x_degree =
 					TEMP_T4_THRES_MINUS_X_DEGREE;
@@ -2412,7 +2497,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		>= 0) {
 		info->data.temp_t3_thres = val;
 	} else {
-		chr_err("use default TEMP_T3_THRES:%d\n",
+		chr_info("use default TEMP_T3_THRES:%d\n",
 			TEMP_T3_THRES);
 		info->data.temp_t3_thres = TEMP_T3_THRES;
 	}
@@ -2421,7 +2506,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		>= 0) {
 		info->data.temp_t3_thres_minus_x_degree = val;
 	} else {
-		chr_err("use default TEMP_T3_THRES_MINUS_X_DEGREE:%d\n",
+		chr_info("use default TEMP_T3_THRES_MINUS_X_DEGREE:%d\n",
 			TEMP_T3_THRES_MINUS_X_DEGREE);
 		info->data.temp_t3_thres_minus_x_degree =
 					TEMP_T3_THRES_MINUS_X_DEGREE;
@@ -2521,7 +2606,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		>= 0) {
 		info->thermal.max_charge_temp = val;
 	} else {
-		chr_err("use default MAX_CHARGE_TEMP:%d\n",
+		chr_info("use default MAX_CHARGE_TEMP:%d\n",
 			MAX_CHARGE_TEMP);
 		info->thermal.max_charge_temp = MAX_CHARGE_TEMP;
 	}
@@ -2530,7 +2615,7 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 	    >= 0) {
 		info->thermal.max_charge_temp_minus_x_degree = val;
 	} else {
-		chr_err("use default MAX_CHARGE_TEMP_MINUS_X_DEGREE:%d\n",
+		chr_info("use default MAX_CHARGE_TEMP_MINUS_X_DEGREE:%d\n",
 			MAX_CHARGE_TEMP_MINUS_X_DEGREE);
 		info->thermal.max_charge_temp_minus_x_degree =
 					MAX_CHARGE_TEMP_MINUS_X_DEGREE;
@@ -3358,6 +3443,335 @@ static ssize_t mtk_chg_en_safety_timer_write(struct file *file,
 	chr_err("bad argument, echo [enable] > en_safety_timer\n");
 	return count;
 }
+
+static ssize_t bypass_mode_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", g_battery_bypass_mode);
+}
+
+static ssize_t bypass_mode_store(struct kobject *kobj, struct kobj_attribute *attr,
+				  const char *buf, size_t count)
+{
+	int val = 0;
+	if (kstrtoint(buf, 10, &val) == 0) {
+		g_battery_bypass_mode = (val != 0) ? 1 : 0;
+		if (pinfo)
+			_wake_up_charger(pinfo);
+	}
+	return count;
+}
+
+static ssize_t charge_limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", g_battery_charge_limit);
+}
+
+static ssize_t charge_limit_store(struct kobject *kobj, struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	int val = 0;
+	if (kstrtoint(buf, 10, &val) == 0) {
+		if (val <= 0 || val >= 100)
+			val = 100;
+		else if (val < 50)
+			val = 100; /* Any value < 50 is not an SoC cap (e.g. 0/disabled from HAL), treat as unlimited */
+
+		g_battery_charge_limit = val;
+		if (g_battery_bypass_reason == 2 && (val >= 100 || battery_get_uisoc() < val))
+			g_battery_bypass_reason = 0;
+		if (pinfo)
+			_wake_up_charger(pinfo);
+	}
+	return count;
+}
+
+static ssize_t thermal_guard_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", g_battery_thermal_guard);
+}
+
+static ssize_t thermal_guard_store(struct kobject *kobj, struct kobj_attribute *attr,
+				    const char *buf, size_t count)
+{
+	int val = 0;
+	if (kstrtoint(buf, 10, &val) == 0) {
+		g_battery_thermal_guard = (val != 0) ? 1 : 0;
+		if (pinfo)
+			_wake_up_charger(pinfo);
+	}
+	return count;
+}
+
+static ssize_t temp_limit_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", g_battery_temp_limit / 10);
+}
+
+static ssize_t temp_limit_store(struct kobject *kobj, struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	int val = 0;
+	if (kstrtoint(buf, 10, &val) == 0) {
+		if (val < 30) val = 30;
+		if (val > 55) val = 55;
+		g_battery_temp_limit = val * 10;
+		if (pinfo)
+			_wake_up_charger(pinfo);
+	}
+	return count;
+}
+
+static ssize_t battery_protect_status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	if (!pinfo || !mtk_chg_check_vbus(pinfo))
+		return sprintf(buf, "DISCHARGING (ON BATTERY)\n");
+	if (g_battery_bypass_reason == 1)
+		return sprintf(buf, "BYPASS_MODE (RUNNING 100%% ON CHARGER, BATTERY IDLE)\n");
+	if (g_battery_bypass_reason == 2)
+		return sprintf(buf, "CHARGE_LIMIT_REACHED (RUNNING ON CHARGER, CAP %d%%)\n", g_battery_charge_limit);
+	if (g_battery_bypass_reason == 3)
+		return sprintf(buf, "THERMAL_GUARD_ACTIVE (RUNNING ON CHARGER, TEMP >= %dC)\n", g_battery_temp_limit / 10);
+	return sprintf(buf, "CHARGING (FAST/NORMAL)\n");
+}
+
+int pox_battery_bypass_get(void)
+{
+	return g_battery_bypass_mode;
+}
+EXPORT_SYMBOL(pox_battery_bypass_get);
+
+void pox_battery_bypass_set(int enable)
+{
+	g_battery_bypass_mode = enable ? 1 : 0;
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_battery_bypass_set);
+
+int pox_battery_limit_get(void)
+{
+	return g_battery_charge_limit;
+}
+EXPORT_SYMBOL(pox_battery_limit_get);
+
+void pox_battery_limit_set(int limit)
+{
+	if (limit <= 0 || limit >= 100)
+		limit = 100;
+	else if (limit < 50)
+		limit = 100; /* Any value < 50 (like 0 from LineageHealth when no limit is active) means 100% full charge */
+
+	g_battery_charge_limit = limit;
+	if (g_battery_bypass_reason == 2 && (limit >= 100 || battery_get_uisoc() < limit))
+		g_battery_bypass_reason = 0;
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_battery_limit_set);
+
+int pox_battery_status_get(char *buf, size_t size)
+{
+	if (!pinfo || !mtk_chg_check_vbus(pinfo))
+		return scnprintf(buf, size, "DISCHARGING (ON BATTERY)\n");
+	if (g_battery_bypass_reason == 1)
+		return scnprintf(buf, size, "BYPASS_MODE (RUNNING 100%% ON CHARGER, BATTERY IDLE)\n");
+	if (g_battery_bypass_reason == 2)
+		return scnprintf(buf, size, "CHARGE_LIMIT_REACHED (RUNNING ON CHARGER, CAP %d%%)\n", g_battery_charge_limit);
+	if (g_battery_bypass_reason == 3)
+		return scnprintf(buf, size, "THERMAL_GUARD_ACTIVE (RUNNING ON CHARGER, TEMP >= %dC)\n", g_battery_temp_limit / 10);
+	return scnprintf(buf, size, "CHARGING (FAST/NORMAL)\n");
+}
+EXPORT_SYMBOL(pox_battery_status_get);
+
+/* Begonia boots with the 18 W target before userspace starts. */
+static int g_battery_fast_charge = 1;
+static int g_battery_charge_watt = 18;
+static int g_battery_pd_min_watt = 5;
+static int g_battery_pd_max_watt = 18;
+
+int pox_fast_charge_get(void)
+{
+	return g_battery_fast_charge;
+}
+EXPORT_SYMBOL(pox_fast_charge_get);
+
+void pox_fast_charge_set(int enable)
+{
+	if (enable <= 0) {
+		g_battery_fast_charge = 0;
+	} else if (enable == 1) {
+		g_battery_fast_charge = 1;
+		if (g_battery_charge_watt <= 0)
+			g_battery_charge_watt = 18;
+	} else {
+		g_battery_fast_charge = 1;
+		g_battery_charge_watt = clamp(enable, 5, 18);
+	}
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_fast_charge_set);
+
+int pox_charge_watt_get(void)
+{
+	return g_battery_charge_watt;
+}
+EXPORT_SYMBOL(pox_charge_watt_get);
+
+void pox_charge_watt_set(int watt)
+{
+	if (watt <= 0) {
+		g_battery_fast_charge = 0;
+	} else {
+		g_battery_fast_charge = 1;
+		g_battery_charge_watt = clamp(watt, 5, 18);
+	}
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_charge_watt_set);
+
+int pox_pd_min_watt_get(void)
+{
+	return g_battery_pd_min_watt;
+}
+EXPORT_SYMBOL(pox_pd_min_watt_get);
+
+void pox_pd_min_watt_set(int watt)
+{
+	g_battery_pd_min_watt = clamp(watt, 5, 18);
+	if (g_battery_pd_max_watt < g_battery_pd_min_watt)
+		g_battery_pd_max_watt = g_battery_pd_min_watt;
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_pd_min_watt_set);
+
+int pox_pd_max_watt_get(void)
+{
+	return g_battery_pd_max_watt;
+}
+EXPORT_SYMBOL(pox_pd_max_watt_get);
+
+void pox_pd_max_watt_set(int watt)
+{
+	g_battery_pd_max_watt = clamp(watt, 5, 18);
+	if (g_battery_pd_min_watt > g_battery_pd_max_watt)
+		g_battery_pd_min_watt = g_battery_pd_max_watt;
+	if (pinfo) {
+		_mtk_charger_change_current_setting(pinfo);
+		_wake_up_charger(pinfo);
+	}
+}
+EXPORT_SYMBOL(pox_pd_max_watt_set);
+
+void pox_get_target_currents(int watt, int vbus_mv, int vbat_mv,
+			     int *p_aicr1, int *p_aicr2,
+			     int *p_ichg1, int *p_ichg2)
+{
+	int total_ichg;
+	int total_aicr;
+
+	if (watt <= 0)
+		watt = 18;
+	if (watt > 18)
+		watt = 18;
+	if (watt < 5)
+		watt = 5;
+	if (vbus_mv < 4000)
+		vbus_mv = 5000;
+	if (vbat_mv < 3400)
+		vbat_mv = 4000;
+
+	/* Input current: W / Vbus (in uA) */
+	total_aicr = (int)(((u64)watt * 1000000000ULL) / (u32)vbus_mv);
+
+	/* Battery charging current: (W * 0.90) / Vbat (in uA) */
+	total_ichg = (int)(((u64)watt * 900000000ULL) / (u32)vbat_mv);
+
+	/* Clamp total battery current safely between 500mA and 4.2A */
+	if (total_ichg < 500000)
+		total_ichg = 500000;
+	if (total_ichg > 4200000)
+		total_ichg = 4200000;
+
+	/* Distribute charging current between master (chg1) and slave (chg2) */
+	if (total_ichg <= 2000000) {
+		*p_ichg1 = total_ichg;
+		*p_ichg2 = 0;
+	} else {
+		*p_ichg1 = min(2400000, total_ichg / 2 + 50000);
+		*p_ichg2 = min(2200000, total_ichg - *p_ichg1);
+	}
+
+	/*
+	 * In dual-switch charging on begonia with parallel_vbus, both chargers
+	 * share the VBUS input rail. The dual-switch driver sets pdata and pdata2
+	 * to the total adapter current, and done: halves both by 2 so each draws
+	 * total_aicr / 2.
+	 *
+	 * Set both p_aicr1 and p_aicr2 to total_aicr.
+	 * When parallel_vbus is halved at line 708 of mtk_dual_switch_charging.c:
+	 * chg1 gets total_aicr / 2, chg2 gets total_aicr / 2.
+	 * Sum drawn from adapter: (total_aicr/2) + (total_aicr/2) = total_aicr.
+	 * For 18W @ 9V: total_aicr = 2000000 uA.
+	 * Each charger draws 1000000 uA (1.0A), sum = 2.0A = 18W.
+	 */
+	*p_aicr1 = total_aicr;
+	*p_aicr2 = total_aicr;
+}
+EXPORT_SYMBOL(pox_get_target_currents);
+
+static ssize_t battery_protect_soc_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", battery_get_uisoc());
+}
+
+static ssize_t battery_protect_temp_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	int temp = pinfo ? pinfo->battery_temp : 0;
+	return sprintf(buf, "%d.%d\n", temp / 10, abs(temp % 10));
+}
+
+static struct kobj_attribute bypass_mode_kattr =
+	__ATTR(bypass_mode, 0664, bypass_mode_show, bypass_mode_store);
+static struct kobj_attribute charge_limit_kattr =
+	__ATTR(charge_limit, 0664, charge_limit_show, charge_limit_store);
+static struct kobj_attribute thermal_guard_kattr =
+	__ATTR(thermal_guard, 0664, thermal_guard_show, thermal_guard_store);
+static struct kobj_attribute temp_limit_kattr =
+	__ATTR(temp_limit, 0664, temp_limit_show, temp_limit_store);
+static struct kobj_attribute status_kattr =
+	__ATTR(status, 0444, battery_protect_status_show, NULL);
+static struct kobj_attribute soc_kattr =
+	__ATTR(battery_soc, 0444, battery_protect_soc_show, NULL);
+static struct kobj_attribute temp_kattr =
+	__ATTR(battery_temp, 0444, battery_protect_temp_show, NULL);
+
+static struct attribute *battery_protect_attrs[] = {
+	&bypass_mode_kattr.attr,
+	&charge_limit_kattr.attr,
+	&thermal_guard_kattr.attr,
+	&temp_limit_kattr.attr,
+	&status_kattr.attr,
+	&soc_kattr.attr,
+	&temp_kattr.attr,
+	NULL,
+};
+
+static struct attribute_group battery_protect_attr_group = {
+	.attrs = battery_protect_attrs,
+};
 
 /* PROC_FOPS_RW(battery_cmd); */
 /* PROC_FOPS_RW(discharging_cmd); */

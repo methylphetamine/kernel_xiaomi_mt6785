@@ -18,6 +18,19 @@
 #include <linux/backing-dev.h>
 #include "internal.h"
 
+/* Dynamic Fsync implementation */
+/* Compatibility for Pox callers. Explicit sync always reaches the filesystem. */
+int pox_dynamic_fsync_get(void)
+{
+	return 0;
+}
+EXPORT_SYMBOL(pox_dynamic_fsync_get);
+
+void pox_dynamic_fsync_set(int enable)
+{
+}
+EXPORT_SYMBOL(pox_dynamic_fsync_set);
+
 #define VALID_FLAGS (SYNC_FILE_RANGE_WAIT_BEFORE|SYNC_FILE_RANGE_WRITE| \
 			SYNC_FILE_RANGE_WAIT_AFTER)
 

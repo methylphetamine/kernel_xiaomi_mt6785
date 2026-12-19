@@ -557,6 +557,17 @@ int disp_bls_set_backlight(int level_1024)
 	return disp_pwm_set_backlight(disp_pwm_get_main(), level_1024);
 }
 
+int disp_pwm_get_backlight_level(void)
+{
+#ifndef CONFIG_FPGA_EARLY_PORTING
+	int index = index_of_pwm(disp_pwm_get_main());
+
+	return atomic_read(&g_pwm_backlight[index]);
+#else
+	return 1023;
+#endif
+}
+
 int disp_pwm_set_backlight(enum disp_pwm_id_t id, int level_1024)
 {
 	int ret;

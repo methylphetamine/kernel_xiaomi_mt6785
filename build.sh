@@ -546,6 +546,13 @@ distclean_build() {
 merge_config_fragments() {
     [[ -f "$OUT_DIR/.config" ]] || return 0
 
+    # Pox core features: manager nodes, USB gadget functions, NoMount.
+    if [[ -f "$ROOT_DIR/arch/arm64/configs/pox_core.config" ]]; then
+        log "Merging Pox core config fragment..."
+        sh "$ROOT_DIR/scripts/kconfig/merge_config.sh" -m -O "$OUT_DIR" \
+            "$OUT_DIR/.config" "$ROOT_DIR/arch/arm64/configs/pox_core.config" >/dev/null
+    fi
+
     # Droidspaces-OSS: container support fragment, when the tree ships one.
     if [[ -f "$ROOT_DIR/arch/arm64/configs/droidspaces.config" ]]; then
         log "Merging Droidspaces config fragment..."

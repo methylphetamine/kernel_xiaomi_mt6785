@@ -83,6 +83,18 @@ config COMPILE_TEST
 	  here. If you are a user/distributor, say N here to exclude useless
 	  drivers to be distributed.
 
+config POX_VERSION
+	string "Pox Kernel version"
+	default ""
+
+config POX_CHANNEL
+	string "Pox Kernel build channel"
+	default "custom"
+	help
+	  release, beta, alpha or custom. Pox Manager puts a badge on every
+	  channel but release. A build that does not say is a custom one.
+
+
 config POX_VARIANT
 	string "Pox root variant shown in the Linux version banner (not uname)"
 	default "vanilla"
@@ -557,6 +569,18 @@ config IKCONFIG_PROC
 	---help---
 	  This option enables access to the kernel configuration file
 	  through /proc/config.gz.
+
+config IKCONFIG_STOCK_DEFCONFIG
+	bool "Report the stock configuration in /proc/config.gz"
+	depends on IKCONFIG && ARM64
+	default n
+	help
+	  Embed arch/arm64/configs/stock_defconfig instead of the real
+	  build configuration. MIUI/HyperOS compares /proc/config.gz with
+	  its stock configuration and warns when they differ.
+
+	  The reported options then no longer describe this kernel, and a
+	  newer Android release may reject them. If unsure, say N.
 
 config IKHEADERS
 	tristate "Enable kernel headers through /sys/kernel/kheaders.tar.xz"
