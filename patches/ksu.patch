@@ -13,13 +13,13 @@ index 000000000..239e1e887
 --- /dev/null
 +++ b/KernelSU
 @@ -0,0 +1 @@
-+Subproject commit 239e1e8871b8fcd51a6e5b3002e0ba522fdd99fb
++Subproject commit 5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac
 diff --git a/arch/arm64/configs/bakasu_defconfig b/arch/arm64/configs/bakasu_defconfig
 new file mode 100644
 index 000000000..ad1d09df1
 --- /dev/null
 +++ b/arch/arm64/configs/bakasu_defconfig
-@@ -0,0 +1,5467 @@
+@@ -0,0 +1,5466 @@
 +#
 +# Automatically generated file; DO NOT EDIT.
 +# Linux/arm64 4.14.357 Kernel Configuration
@@ -5465,11 +5465,10 @@ index 000000000..ad1d09df1
 +CONFIG_SBITMAP=y
 +# CONFIG_STRING_SELFTEST is not set
 +CONFIG_HWCONF_MANAGER=y
-+# BakaSU + SUSFS v2.4.0 inline hook mode + NoMount v2.3.1
++# BakaSU v1.0.0 + SUSFS v2.4.0 inline hook mode + NoMount
 +CONFIG_KSU=y
 +# CONFIG_KSU_DEBUG is not set
-+CONFIG_KSU_TOOLKIT_SUPPORT=y
-+CONFIG_KSU_FULL_NAME_FORMAT=y
++CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%"
 +# CONFIG_KSU_DISABLE_MANAGER is not set
 +# CONFIG_KSU_DISABLE_POLICY is not set
 +CONFIG_KSU_MULTI_MANAGER_SUPPORT=y
@@ -5576,14 +5575,11 @@ diff --git a/fs/Makefile b/fs/Makefile
 index 3bc25d53d..5dd613087 100644
 --- a/fs/Makefile
 +++ b/fs/Makefile
-@@ -54,6 +54,7 @@ obj-$(CONFIG_SYSCTL)		+= drop_caches.o
- obj-$(CONFIG_FHANDLE)		+= fhandle.o
- obj-$(CONFIG_FS_IOMAP)		+= iomap.o
+@@ -142,3 +142,4 @@
+ obj-$(CONFIG_EROFS_FS)		+= erofs/
  
-+obj-$(CONFIG_KSU_SUSFS) += susfs.o
  obj-$(CONFIG_NOMOUNT) += nomount/
- 
- obj-y				+= quota/
++obj-$(CONFIG_KSU_SUSFS) += susfs.o
 diff --git a/fs/exec.c b/fs/exec.c
 index f39d1c031..ae6b701cd 100644
 --- a/fs/exec.c
@@ -11684,11 +11680,11 @@ index 000000000..51d749af6
 +++ b/root/ksu.env
 @@ -0,0 +1,9 @@
 +# Root packaging profile for BakaSU (KernelSU lineage). Added by patches/ksu.patch.
-+# BakaSU publishes pre-releases only, so the manager APK is pinned by tag.
++# The manager APK is pinned to the matching BakaSU release tag.
 +ROOT_LABEL="BakaSU"
 +ROOT_ZIP_NAME="bakasu.zip"
 +ROOT_APK_NAME="BakaSU.apk"
 +ROOT_PACKAGE_NAME="${BAKASU_PACKAGE:-com.resukisu.resukisu}"
 +ROOT_REPO="${BAKASU_REPO:-Baka-SU/BakaSU}"
 +ROOT_PINNED_ZIP="${BAKASU_ZIP:-}"
-+ROOT_APK_URL="${BAKASU_APK_URL:-https://github.com/Baka-SU/BakaSU/releases/download/v4.2.0-rc3/ReSukiSU_v4.2.0-rc3_35171-arm64-v8a-release.apk}"
++ROOT_APK_URL="${BAKASU_APK_URL:-https://github.com/Baka-SU/BakaSU/releases/download/v1.0.0/BakaSU_v1.0.0_35341-arm64-v8a-release.apk}"
