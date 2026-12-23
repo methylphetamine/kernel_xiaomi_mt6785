@@ -119,7 +119,8 @@ variant_patch_name() {
     case "$1" in
         onyx|vanilla|stock|none|default|"") printf '' ;;
         main|granite|obsidian|memory-enhanced) printf '' ;;
-        *ksun*|*ksu-next*|*kernelsu*|*reksun*|*ksu*|*bakasu*) printf 'ksu' ;;
+        *ksun*|*ksu-next*)             printf 'ksun' ;;
+        *kernelsu*|*reksun*|*ksu*|*bakasu*) printf 'ksu' ;;
         # FolkPatch is a standalone patch: same KernelPatch kernel side plus
         # its own root packaging profile. It does not stack on apatch.patch.
         *folkpatch*)                   printf 'folkpatch' ;;
@@ -138,7 +139,8 @@ parse_variant_tokens() {
         case "$token" in
             *folkpatch*)                      printf 'folkpatch'; return ;;
             *apatch*)                         printf 'apatch';    return ;;
-            *ksun*|*ksu*|*kernelsu*|*reksun*|*bakasu*) printf 'ksu';       return ;;
+            *ksun*|*ksu-next*)                printf 'ksun';    return ;;
+            *ksu*|*kernelsu*|*reksun*|*bakasu*) printf 'ksu';     return ;;
         esac
     done
     printf 'vanilla'
@@ -368,7 +370,8 @@ resolve_variant() {
     case "$branch" in
         *folkpatch*)                  root="FolkPatch"; root_desc="FolkPatch";            defconfig="begonia_user_defconfig" ;;
         *apatch*)                     root="APatch";   root_desc="APatch";                  defconfig="begonia_user_defconfig" ;;
-        *ksun*|*ksu-next*|*kernelsu*|*reksun*|*ksu*|*bakasu*) root="BakaSU"; root_desc="BakaSU"; defconfig="bakasu_defconfig" ;;
+        *ksun*|*ksu-next*)            root="KernelSU-Next"; root_desc="KernelSU-Next"; defconfig="ksun_defconfig" ;;
+        *kernelsu*|*reksun*|*ksu*|*bakasu*) root="BakaSU"; root_desc="BakaSU"; defconfig="bakasu_defconfig" ;;
         *kaeru*)                      root="Kaeru";    root_desc="Kaeru Bootloader";            defconfig="begonia_user_defconfig" ;;
     esac
 

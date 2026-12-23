@@ -12,7 +12,8 @@ across ALL targets. Root flavors and media overlays are patch sets applied **at 
 | `vanilla` | none (onyx base) | none |
 | `apatch` | `apatch.patch` (APatch defconfig + NoMount v2.2.0 + `root/apatch.env`) | latest APatch APK bundled, auto-flashed during kernel flash |
 | `folkpatch` | `folkpatch.patch` (self-contained: KernelPatch kernel side + `root/folkpatch.env`) | latest FolkPatch APK bundled, auto-flashed during kernel flash |
-| `ksu` | `ksu.patch` (BakaSU submodule + NoMount v2.2.0 + SuSFS + BakaSU/KSU-Next manager signs) | manager installed separately (BakaSU or KSU-Next) |
+| `ksu` | `ksu.patch` (BakaSU submodule + NoMount + SuSFS + BakaSU/KSU-Next manager signs) | manager installed separately (BakaSU or KSU-Next) |
+| `ksun` | `ksun.patch` (KernelSU-Next submodule at `v3.1.0-legacy` + NoMount + SuSFS) + `ksu-patches/ksun/` | manager installed separately (KernelSU-Next) |
 
 Each root patch adds a packaging profile at `root/<flavor>.env` (repo, zip/APK
 names, manager package). `build.sh` sources it generically, so the flavor
@@ -22,6 +23,12 @@ installer against the new boot image (KernelPatch `InstallAP.sh`), then stages
 the manager APK for first-boot install. Set `BUNDLE_ROOT=0` to disable, or
 `APATCH_ZIP=/path/app.apk` / `FOLKPATCH_ZIP=/path/app.apk` to bundle a pinned
 local build instead of latest.
+
+`ksun` pins KernelSU-Next to the last `-legacy` tag (non-GKI, manual hooks).
+The SuSFS userspace glue is not part of KernelSU-Next, so it lives in
+`ksu-patches/ksun/10_enable_susfs_for_ksu.patch` and `build.sh` applies it to the
+`KernelSU` checkout after the submodule update. The kernel side (NoMount, SuSFS,
+the `ksu_handle_*` call sites) is in `patches/ksun.patch`.
 
 The manager APK is downloaded from the root project's public **latest release**
 page (`FolkPatch` / `APatch`), so no GitHub token or Actions secret is needed.
