@@ -134,6 +134,32 @@ inline unsigned int ipi_id_to_inst_id(int id)
 		return VCU_VENC;
 }
 
+/*
+ * Legacy vpud IPI id translation.
+ *
+ * The pre-Codec2 daemon enumerates IPI ids with the S263 and XVID decoder
+ * entries that this kernel no longer has, so every id from IPI_VDEC_MPEG12
+ * up is two higher on the daemon side (VDEC_RV40 is 14 there but 12 here,
+ * VENC_COMMON is 16 there but 14 here). Without the translation a venc
+ * message is dispatched to the wrong daemon service and never acked, and
+ * the ack it does send lands on an id nobody is waiting for.
+ */
+static inline int vcu_kernel_ipi_id(int id)
+{
+	if (id < IPI_VDEC_MPEG12)
+		return id;		/* 0..8: identical numbering */
+	if (id < IPI_VDEC_MPEG12 + 2)
+		return IPI_VDEC_COMMON;	/* legacy S263 (9) / XVID (10) */
+	return id - 2;
+}
+
+static inline int vcu_legacy_ipi_id(int id)
+{
+	if (id < IPI_VDEC_MPEG12)
+		return id;
+	return id + 2;
+}
+
 #define vcu_dbg_log(fmt, arg...) do { \
 		if (vcu_ptr->enable_vcu_dbg_log) \
 			pr_info(fmt, ##arg); \
@@ -449,7 +475,8 @@ int vcu_ipi_send(struct platform_device *pdev,
 	/* send the command to VCU */
 	memcpy((void *)vcu->user_obj[i].share_buf, buf, len);
 	vcu->user_obj[i].len = len;
-	vcu->user_obj[i].id = (int)id;
+	vcu->user_obj[i].id = vcu->legacy_abi ?
+		vcu_legacy_ipi_id((int)id) : (int)id;
 	atomic_set(&vcu->ipi_got[i], 1);
 	atomic_set(&vcu->ipi_done[i], 0);
 	wake_up(&vcu->get_wq[i]);
@@ -519,6 +546,8 @@ static int vcu_ipi_get(struct mtk_vcu *vcu, unsigned long arg,
 		return -EINVAL;
 	}
 
+	if (vcu->legacy_abi)
+		share_buff_data.id = vcu_kernel_ipi_id(share_buff_data.id);
 	i = ipi_id_to_inst_id(share_buff_data.id);
 
 	/* mutex protection here is unnecessary, since different app service
@@ -1492,22 +1521,24 @@ static int vcu_ipi_handler(struct mtk_vcu *vcu, struct share_obj *rcv_obj)
 	struct vcu_ipi_desc *ipi_desc = vcu->ipi_desc;
 	int non_ack = 0;
 	int ret = -1;
+	int id = rcv_obj->id;
 	unsigned int i = 0;
 
-	i = ipi_id_to_inst_id(rcv_obj->id);
+	if (vcu->legacy_abi)
+		id = vcu_kernel_ipi_id(id);
+	i = ipi_id_to_inst_id(id);
 
-	if (rcv_obj->id < (int)IPI_MAX &&
-	    ipi_desc[rcv_obj->id].handler != NULL) {
-		non_ack = ipi_desc[rcv_obj->id].handler(rcv_obj->share_buf,
+	if (id < (int)IPI_MAX && ipi_desc[id].handler != NULL) {
+		non_ack = ipi_desc[id].handler(rcv_obj->share_buf,
 				rcv_obj->len,
-				ipi_desc[rcv_obj->id].priv);
-		if (rcv_obj->id > (int)IPI_VCU_INIT && non_ack == 0) {
-			vcu->ipi_id_ack[rcv_obj->id] = true;
+				ipi_desc[id].priv);
+		if (id > (int)IPI_VCU_INIT && non_ack == 0) {
+			vcu->ipi_id_ack[id] = true;
 			wake_up(&vcu->ack_wq[i]);
 		}
 		ret = 0;
 	} else
-		dev_err(vcu->dev, "[VCU] No such ipi id = %d\n", rcv_obj->id);
+		dev_err(vcu->dev, "[VCU] No such ipi id = %d\n", id);
 
 	return ret;
 }
