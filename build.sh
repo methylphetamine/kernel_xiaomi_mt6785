@@ -251,7 +251,7 @@ apply_variant_patches() {
             log "Applying variant patch: patches/$name.patch"
             # NoMount + ksu ship overlapping fs/nomount; don't hard-fail on
             # duplicate/already-applied hunks, apply what we can with --3way.
-            git apply --3way --index "$patch" --exclude='fs/nomount/*' 2>/dev/null               || git apply --index "$patch" --exclude='fs/nomount/*' 2>/dev/null               || git apply --3way --index "$patch" 2>/dev/null               || git apply --index "$patch" 2>/dev/null               || err "Failed to apply patches/$name.patch - rebase it onto the current tree."
+            git apply --3way --index "$patch" --exclude='fs/nomount/*' 2>/dev/null               || git apply --index "$patch" --exclude='fs/nomount/*' 2>/dev/null               || git apply --3way --index "$patch" 2>/dev/null               || git apply --index "$patch" 2>/dev/null               || { err "Failed to apply patches/$name.patch - rebase it onto the current tree."; exit 1; }
             APPLIED_PATCHES="${APPLIED_PATCHES:+$APPLIED_PATCHES }$name"
         done
     fi
