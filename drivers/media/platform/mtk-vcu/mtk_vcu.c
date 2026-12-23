@@ -561,7 +561,7 @@ static int vcu_log_get(struct mtk_vcu *vcu, unsigned long arg)
 		return ret;
 	}
 
-	if (vcu->legacy_abi) {
+	if (vcu->legacy_abi || IS_ENABLED(CONFIG_VIDEO_MEDIATEK_VCODEC_LEGACY)) {
 		/* legacy vpud expects log_info at offset 0, no 'type' field */
 		ret = copy_to_user(user_data_addr, vcu->vdec_log_info->log_info,
 				   (unsigned long)LOG_INFO_SIZE);
@@ -586,7 +586,7 @@ static int vcu_log_set(struct mtk_vcu *vcu, unsigned long arg)
 
 	user_data_addr = (unsigned char *)arg;
 
-	if (vcu->legacy_abi) {
+	if (vcu->legacy_abi || IS_ENABLED(CONFIG_VIDEO_MEDIATEK_VCODEC_LEGACY)) {
 		/* legacy vpud sends log_info at offset 0, no 'type' field */
 		memset(vcu->vdec_log_info->log_info, 0, LOG_INFO_SIZE);
 		ret = (long)copy_from_user(vcu->vdec_log_info->log_info,
@@ -2173,6 +2173,10 @@ static long mtk_vcu_unlocked_compat_ioctl(struct file *file, unsigned int cmd,
 
 	switch (cmd) {
 	case COMPAT_VCU_SET_OBJECT:
+	case COMPAT_VCU_SET_OBJECT_LEGACY:
+	case COMPAT_VCU_GET_OBJECT_LEGACY:
+	case COMPAT_VCU_GET_LOG_OBJECT_LEGACY:
+	case COMPAT_VCU_SET_LOG_OBJECT_LEGACY:
 	case VCU_GET_OBJECT:
 	case VCU_GET_LOG_OBJECT:
 #if !IS_ENABLED(CONFIG_VIDEO_MEDIATEK_VCODEC_LEGACY)

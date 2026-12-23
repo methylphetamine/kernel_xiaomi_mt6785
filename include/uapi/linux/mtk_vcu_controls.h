@@ -260,6 +260,7 @@ struct log_test_nofuse_legacy {
 #define VCU_SET_LOG_OBJECT_LEGACY	_IOW('v', 12, struct log_test_nofuse_legacy)
 
 #define COMPAT_VCU_SET_OBJECT_LEGACY	_IOW('v', 0, struct share_obj_legacy)
+#define COMPAT_VCU_GET_OBJECT_LEGACY	_IOWR('v', 10, struct share_obj_legacy)
 #define COMPAT_VCU_GET_LOG_OBJECT_LEGACY _IOW('v', 11, struct log_test_nofuse_legacy)
 #define COMPAT_VCU_SET_LOG_OBJECT_LEGACY _IOW('v', 12, struct log_test_nofuse_legacy)
 

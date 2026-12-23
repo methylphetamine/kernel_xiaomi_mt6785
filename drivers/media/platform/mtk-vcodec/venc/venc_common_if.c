@@ -559,11 +559,11 @@ static int venc_set_param(unsigned long handle,
 
 		for (i = 0; i < MTK_VCODEC_MAX_PLANES; i++) {
 			enc_prm->sizeimage[i] =
-				inst->vsi->sizeimage[i];
+				VENC_VSI_FIELD(inst, sizeimage[i]);
 			mtk_vcodec_debug(inst, "sizeimage[%d] size=0x%x", i,
 							 enc_prm->sizeimage[i]);
 		}
-		inst->ctx->async_mode = !(inst->vsi->sync_mode);
+		inst->ctx->async_mode = !(VENC_VSI_FIELD(inst, sync_mode));
 
 		break;
 	case VENC_SET_PARAM_PREPEND_HEADER:
@@ -584,7 +584,7 @@ static int venc_set_param(unsigned long handle,
 		break;
 	default:
 		ret = vcu_enc_set_param(&inst->vcu_inst, type, enc_prm);
-		inst->ctx->async_mode = !(inst->vsi->sync_mode);
+		inst->ctx->async_mode = !(VENC_VSI_FIELD(inst, sync_mode));
 		break;
 	}
 
