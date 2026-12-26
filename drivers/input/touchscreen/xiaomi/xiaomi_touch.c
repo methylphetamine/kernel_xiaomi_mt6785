@@ -6,7 +6,7 @@ static struct xiaomi_touch_pdata *touch_pdata;
 int mi_log_level;
 static int s_touch_game_mode = 0;
 static int s_touch_sensitivity = 0;
-static int s_touch_doubletap = 0;
+static int s_touch_doubletap = 1;
 
 static int xiaomi_touch_dev_open(struct inode *inode, struct file *file)
 {

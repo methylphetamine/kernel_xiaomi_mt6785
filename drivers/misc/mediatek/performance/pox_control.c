@@ -3357,54 +3357,6 @@ static const struct file_operations pd_max_watt_proc_fops = {
 	.release = single_release,
 };
 
-/* Double-Tap to Wake Interface */
-extern int pox_dt2w_get(void);
-extern int pox_dt2w_set(int enable);
-
-static int dt2w_proc_show(struct seq_file *m, void *v)
-{
-	seq_printf(m, "%d\n", pox_dt2w_get());
-	return 0;
-}
-
-static int dt2w_proc_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, dt2w_proc_show, NULL);
-}
-
-static ssize_t dt2w_proc_write(struct file *file, const char __user *buffer,
-			       size_t count, loff_t *pos)
-{
-	char buf[16];
-	int val;
-
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
-
-	if (count >= sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, buffer, count))
-		return -EFAULT;
-	buf[count] = '\0';
-
-	if (kstrtoint(buf, 10, &val) < 0)
-		return -EINVAL;
-
-	if (val < 0 || val > 1)
-		return -EINVAL;
-
-	pox_dt2w_set(val);
-	return count;
-}
-
-static const struct file_operations dt2w_proc_fops = {
-	.open    = dt2w_proc_open,
-	.read    = seq_read,
-	.write   = dt2w_proc_write,
-	.llseek  = seq_lseek,
-	.release = single_release,
-};
-
 /* Analog Mic Gain Interface */
 extern int pox_mic_gain_get(void);
 extern int pox_mic_gain_set(int gain);
@@ -3512,7 +3464,6 @@ static int profile_proc_show(struct seq_file *m, void *v)
 	int c_mode = get_color_mode();
 	int h_mode = hbm_mode_get();
 	int t_bri = torch_brightness_get();
-	int dt2w = pox_dt2w_get();
 	int dyn_fsync = pox_dynamic_fsync_get();
 	int hp_gain = pox_headphone_gain_get();
 	int mic_gain = pox_mic_gain_get();
@@ -3539,7 +3490,6 @@ static int profile_proc_show(struct seq_file *m, void *v)
 		   h_mode == 3 ? "L3_PEAK" : (h_mode == 2 ? "L2_HIGH" : (h_mode == 1 ? "L1_BOOST" : "OFF")));
 	seq_printf(m, "touch_game_mode: %d\n", t_game);
 	seq_printf(m, "touch_sensitivity: %d\n", t_sens);
-	seq_printf(m, "double_tap_to_wake: %d\n", dt2w);
 	seq_printf(m, "battery_status: %s\n", bat_buf);
 	seq_printf(m, "battery_limit: %d%%\n", pox_battery_limit_get());
 	seq_printf(m, "fast_charge: %d (watt: %dW, pd_min: %dW, pd_max: %dW)\n",
@@ -3638,7 +3588,7 @@ static bool pox_manager_key_allowed(const char *key)
 	static const char * const allowed[] = {
 		"gaming_mode", "auto_kp", "fast_charge", "charge_watt",
 		"color_mode", "color_reference", "hbm_mode",
-		"touch_game_mode", "touch_sensitivity", "dt2w",
+		"touch_game_mode", "touch_sensitivity",
 		"kprofiles_mode", "sched_bore", "dynamic_fsync",
 		"battery_limit", "battery_bypass", "headphone_gain",
 		"mic_gain", "active_mic", "vibrator_strength",
@@ -3814,8 +3764,6 @@ static void pox_config_apply_line(const char *key, const char *val_str)
 		pox_touch_game_mode_set(val);
 	else if (strcmp(key, "touch_sensitivity") == 0)
 		pox_touch_sensitivity_set(val);
-	else if (strcmp(key, "dt2w") == 0)
-		pox_dt2w_set(val);
 	else if (strcmp(key, "dynamic_fsync") == 0)
 		pox_dynamic_fsync_set(val);
 	else if (strcmp(key, "fast_charge") == 0)
@@ -3908,7 +3856,6 @@ static int pox_config_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "color_reference=%d\n", pox_color_reference_get());
 	seq_printf(m, "touch_game_mode=%d\n", pox_touch_game_mode_get());
 	seq_printf(m, "touch_sensitivity=%d\n", pox_touch_sensitivity_get());
-	seq_printf(m, "dt2w=%d\n", pox_dt2w_get());
 	seq_printf(m, "dynamic_fsync=%d\n", pox_dynamic_fsync_get());
 	seq_printf(m, "fast_charge=%d\n", pox_fast_charge_get());
 	seq_printf(m, "charge_watt=%d\n", pox_charge_watt_get());
@@ -4015,7 +3962,6 @@ static ssize_t pox_config_sysfs_show(struct kobject *kobj,
 			 "color_reference=%d\n"
 			 "touch_game_mode=%d\n"
 			 "touch_sensitivity=%d\n"
-			 "dt2w=%d\n"
 			 "dynamic_fsync=%d\n"
 			 "fast_charge=%d\n"
 			 "charge_watt=%d\n"
@@ -4056,7 +4002,6 @@ static ssize_t pox_config_sysfs_show(struct kobject *kobj,
 			 pox_color_reference_get(),
 			 pox_touch_game_mode_get(),
 			 pox_touch_sensitivity_get(),
-			 pox_dt2w_get(),
 			 pox_dynamic_fsync_get(),
 			 pox_fast_charge_get(),
 			 pox_charge_watt_get(),
@@ -4205,10 +4150,6 @@ int init_pox_control(struct proc_dir_entry *parent)
 	entry = proc_create("pd_max_watt", 0644, parent, &pd_max_watt_proc_fops);
 	if (!entry)
 		pr_warn("Failed to create /proc/perfmgr/pd_max_watt\n");
-
-	entry = proc_create("dt2w", 0644, parent, &dt2w_proc_fops);
-	if (!entry)
-		pr_warn("Failed to create /proc/perfmgr/dt2w\n");
 
 	entry = proc_create("mic_gain", 0644, parent, &mic_gain_proc_fops);
 	if (!entry)

@@ -1102,8 +1102,6 @@ on boot
     chmod 0644 /proc/perfmgr/vibrator_strength
     chmod 0644 /proc/perfmgr/wakelock_blocker
     chmod 0644 /proc/perfmgr/fast_charge
-    chmod 0644 /proc/perfmgr/dt2w
-    chmod 0644 /sys/android_touch/doubletap2wake
     chmod 0644 /proc/perfmgr/dynamic_fsync
     chmod 0644 /sys/kernel/dynamic_fsync/dynamic_fsync
     chmod 0644 /sys/module/task_turbo/parameters/feats
