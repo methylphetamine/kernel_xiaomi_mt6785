@@ -38,6 +38,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  config-check:
+    name: Config sanity
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Validate config fragments and build script
+        run: bash scripts/check-pox-config.sh
+
   matrix-prep:
     name: Generate Matrix
     runs-on: ubuntu-24.04
@@ -125,7 +138,7 @@ jobs:
 
   build:
     name: ${{ matrix.id }}
-    needs: matrix-prep
+    needs: [config-check, matrix-prep]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
