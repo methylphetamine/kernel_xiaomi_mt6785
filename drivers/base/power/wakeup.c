@@ -1113,6 +1113,36 @@ void pm_wakep_autosleep_enabled(bool set)
 
 static struct dentry *wakeup_sources_stats_dentry;
 
+static int print_wakeup_source_stats(struct seq_file *m,
+				     struct wakeup_source *ws);
+
+/**
+ * pox_wakeup_sources_show - Print all wakeup source statistics into @m.
+ * @m: seq_file to write the statistics table to.
+ *
+ * Exported for the Pox Manager proc interface so userspace can read
+ * wakelock stats without debugfs being mounted.
+ */
+int pox_wakeup_sources_show(struct seq_file *m)
+{
+	struct wakeup_source *ws;
+	int srcuidx;
+
+	if (!m)
+		return -EINVAL;
+
+	srcuidx = srcu_read_lock(&wakeup_srcu);
+	seq_puts(m, "name\t\tactive_count\tevent_count\twakeup_count\t"
+		"expire_count\tactive_since\ttotal_time\tmax_time\t"
+		"last_change\tprevent_suspend_time\n");
+	list_for_each_entry_rcu(ws, &wakeup_sources, entry)
+		print_wakeup_source_stats(m, ws);
+	srcu_read_unlock(&wakeup_srcu, srcuidx);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(pox_wakeup_sources_show);
+
 /**
  * print_wakeup_source_stats - Print wakeup source statistics information.
  * @m: seq_file to print the statistics into.

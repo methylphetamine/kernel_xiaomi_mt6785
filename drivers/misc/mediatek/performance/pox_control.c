@@ -26,6 +26,8 @@
 #include <linux/slab.h>
 #include <linux/cpufreq.h>
 #include <linux/cred.h>
+#include <linux/device.h>
+#include <linux/pm_wakeup.h>
 
 #include "pox_manager.h"
 #include "pox_control.h"
@@ -1227,6 +1229,106 @@ static const struct file_operations hbm_mode_proc_fops = {
 	.open    = hbm_mode_proc_open,
 	.read    = seq_read,
 	.write   = hbm_mode_proc_write,
+	.llseek  = seq_lseek,
+	.release = single_release,
+};
+
+extern int pox_lm36273_dc_dim_set(int enable);
+extern int pox_lm36273_dc_dim_get(void);
+
+int dc_dim_set(int enable)
+{
+	return pox_lm36273_dc_dim_set(enable);
+}
+EXPORT_SYMBOL(dc_dim_set);
+
+int dc_dim_get(void)
+{
+	return pox_lm36273_dc_dim_get();
+}
+EXPORT_SYMBOL(dc_dim_get);
+
+static ssize_t dc_dimming_sysfs_show(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", dc_dim_get());
+}
+
+static ssize_t dc_dimming_sysfs_store(struct kobject *kobj,
+				      struct kobj_attribute *attr,
+				      const char *buf, size_t count)
+{
+	int val = 0;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (kstrtoint(buf, 10, &val) < 0)
+		return -EINVAL;
+	if (val != 0 && val != 1)
+		return -EINVAL;
+	if (dc_dim_set(val))
+		return -EINVAL;
+	return count;
+}
+
+static struct kobj_attribute dc_dim_kobj_attr =
+	__ATTR(dc_dimming, 0644, dc_dimming_sysfs_show, dc_dimming_sysfs_store);
+
+static int dc_dimming_proc_show(struct seq_file *m, void *v)
+{
+	int enabled = dc_dim_get();
+
+	seq_printf(m, "dc_dimming: %d\n", enabled);
+	seq_printf(m, "status: %s\n",
+		   enabled ? "DEEP DC DIMMING (55% current DAC, no PWM)"
+			   : "STOCK CURRENT DAC CURVE");
+	return 0;
+}
+
+static ssize_t dc_dimming_proc_write(struct file *file, const char __user *ubuf,
+				     size_t count, loff_t *ppos)
+{
+	char buf[16];
+	int val = 0;
+	size_t len;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	len = min(count, sizeof(buf) - 1);
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+			   isspace(buf[len - 1])))
+		buf[--len] = '\0';
+
+	if (strcasecmp(buf, "on") == 0 || strcasecmp(buf, "enable") == 0)
+		val = 1;
+	else if (strcasecmp(buf, "off") == 0 || strcasecmp(buf, "disable") == 0)
+		val = 0;
+	else if (kstrtoint(buf, 10, &val) < 0)
+		return -EINVAL;
+
+	if (val != 0 && val != 1)
+		return -EINVAL;
+
+	if (dc_dim_set(val))
+		return -EINVAL;
+	return count;
+}
+
+static int dc_dimming_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, dc_dimming_proc_show, NULL);
+}
+
+static const struct file_operations dc_dimming_proc_fops = {
+	.owner   = THIS_MODULE,
+	.open    = dc_dimming_proc_open,
+	.read    = seq_read,
+	.write   = dc_dimming_proc_write,
 	.llseek  = seq_lseek,
 	.release = single_release,
 };
@@ -2566,6 +2668,191 @@ static const struct file_operations thermal_gradient_proc_fops = {
 	.release = single_release,
 };
 
+/*
+ * Thermal policy profiles. Each preset sets the silicon thermal gradient and,
+ * for extreme, suspends the CPU/GPU thermal caps (the SoC shutdown and the
+ * battery/charger limits stay active).
+ */
+#define POX_THERMAL_PROFILE_STOCK		0
+#define POX_THERMAL_PROFILE_COOL		1
+#define POX_THERMAL_PROFILE_BALANCED		2
+#define POX_THERMAL_PROFILE_PERFORMANCE		3
+#define POX_THERMAL_PROFILE_EXTREME		4
+#define POX_THERMAL_PROFILE_COUNT		5
+
+static const int pox_thermal_profile_gradient[POX_THERMAL_PROFILE_COUNT] = {
+	1000, 700, 1200, 1800, 2400
+};
+
+static int pox_thermal_profile = POX_THERMAL_PROFILE_STOCK;
+
+int pox_thermal_profile_set(int profile)
+{
+	if (profile < 0 || profile >= POX_THERMAL_PROFILE_COUNT)
+		return -EINVAL;
+
+	pox_thermal_gradient_set(pox_thermal_profile_gradient[profile]);
+#ifdef CONFIG_POX_OVERCLOCK
+	pox_thermal_apply(profile == POX_THERMAL_PROFILE_EXTREME ? "1" : "0");
+#endif
+	WRITE_ONCE(pox_thermal_profile, profile);
+	pr_info("Thermal profile set to %d (gradient %d mC/s)\n",
+		profile, pox_thermal_profile_gradient[profile]);
+	return 0;
+}
+EXPORT_SYMBOL(pox_thermal_profile_set);
+
+int pox_thermal_profile_get(void)
+{
+	return READ_ONCE(pox_thermal_profile);
+}
+EXPORT_SYMBOL(pox_thermal_profile_get);
+
+static ssize_t thermal_profile_sysfs_show(struct kobject *kobj,
+					  struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", pox_thermal_profile_get());
+}
+
+static ssize_t thermal_profile_sysfs_store(struct kobject *kobj,
+					   struct kobj_attribute *attr,
+					   const char *buf, size_t count)
+{
+	int val = 0;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (kstrtoint(buf, 10, &val) < 0)
+		return -EINVAL;
+	if (pox_thermal_profile_set(val))
+		return -EINVAL;
+	return count;
+}
+
+static struct kobj_attribute thermal_profile_kobj_attr =
+	__ATTR(thermal_profile, 0644, thermal_profile_sysfs_show,
+	       thermal_profile_sysfs_store);
+
+static int thermal_profile_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%d\n", pox_thermal_profile_get());
+	return 0;
+}
+
+static int thermal_profile_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, thermal_profile_proc_show, NULL);
+}
+
+static ssize_t thermal_profile_proc_write(struct file *file,
+					  const char __user *buffer,
+					  size_t count, loff_t *pos)
+{
+	char kbuf[32];
+	int val;
+
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buffer, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtoint(strim(kbuf), 10, &val) < 0)
+		return -EINVAL;
+	if (pox_thermal_profile_set(val))
+		return -EINVAL;
+	return count;
+}
+
+static const struct file_operations thermal_profile_proc_fops = {
+	.owner = THIS_MODULE,
+	.open = thermal_profile_proc_open,
+	.read = seq_read,
+	.write = thermal_profile_proc_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+/* =========================================================================
+ * ZRAM Tuner Interface
+ * Exposes the zram0 compressor choice before the device is initialised.
+ * After Android mounts the swap device the kernel reports -EBUSY.
+ * ========================================================================= */
+extern int zram_pox_set_compressor(int idx, const char *name);
+extern int zram_pox_get_compressor(int idx, char *buf, size_t len);
+
+int zram_comp_set(const char *name)
+{
+	return zram_pox_set_compressor(0, name);
+}
+EXPORT_SYMBOL(zram_comp_set);
+
+int zram_comp_get(char *buf, size_t len)
+{
+	return zram_pox_get_compressor(0, buf, len);
+}
+EXPORT_SYMBOL(zram_comp_get);
+
+static int zram_tuning_proc_show(struct seq_file *m, void *v)
+{
+	char comp[32];
+
+	if (zram_comp_get(comp, sizeof(comp)) == 0)
+		seq_printf(m, "algorithm=%s\n", comp);
+	else
+		seq_printf(m, "algorithm=unavailable\n");
+	seq_printf(m, "available=lz4 lz4hc zstd 842\n");
+	seq_printf(m, "state=%s\n",
+		   "change only while zram0 is reset (swapoff) or before init");
+	return 0;
+}
+
+static int zram_tuning_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, zram_tuning_proc_show, NULL);
+}
+
+static ssize_t zram_tuning_proc_write(struct file *file,
+				      const char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	char buf[48];
+	char *name;
+	int ret;
+	size_t len;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	len = min(count, sizeof(buf) - 1);
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+			   isspace(buf[len - 1])))
+		buf[--len] = '\0';
+
+	name = strchr(buf, '=');
+	if (name)
+		name++;
+	else
+		name = buf;
+
+	ret = zram_pox_set_compressor(0, strim(name));
+	if (ret)
+		return ret;
+	return count;
+}
+
+static const struct file_operations zram_tuning_proc_fops = {
+	.owner = THIS_MODULE,
+	.open = zram_tuning_proc_open,
+	.read = seq_read,
+	.write = zram_tuning_proc_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 /* =========================================================================
  * BORE (Burst-Oriented Response Enhancer) Scheduler Interface
  * ========================================================================= */
@@ -3171,6 +3458,27 @@ static const struct file_operations wakelock_blocker_proc_fops = {
 	.release = single_release,
 };
 
+/* Read-only wakeup source statistics, spanning the same table as
+ * /sys/kernel/debug/wakeup_sources so userspace does not need debugfs.
+ */
+static int wakelock_stats_proc_show(struct seq_file *m, void *v)
+{
+	pox_wakeup_sources_show(m);
+	return 0;
+}
+
+static int wakelock_stats_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, wakelock_stats_proc_show, NULL);
+}
+
+static const struct file_operations wakelock_stats_proc_fops = {
+	.open    = wakelock_stats_proc_open,
+	.read    = seq_read,
+	.llseek  = seq_lseek,
+	.release = single_release,
+};
+
 /* Fast Charge Control Interface */
 extern int pox_fast_charge_get(void);
 extern void pox_fast_charge_set(int enable);
@@ -3488,6 +3796,9 @@ static int profile_proc_show(struct seq_file *m, void *v)
 		   c_mode == 4 ? "CUSTOM" : (c_mode == 3 ? "CINEMA_LOG" : (c_mode == 2 ? "VIVID" : (c_mode == 1 ? "REFERENCE_D65" : "STANDARD"))));
 	seq_printf(m, "hbm_mode: %d (%s)\n", h_mode,
 		   h_mode == 3 ? "L3_PEAK" : (h_mode == 2 ? "L2_HIGH" : (h_mode == 1 ? "L1_BOOST" : "OFF")));
+	seq_printf(m, "dc_dim: %d (%s)\n", dc_dim_get(),
+		   dc_dim_get() ? "ON" : "OFF");
+	seq_printf(m, "thermal_profile: %d\n", pox_thermal_profile_get());
 	seq_printf(m, "touch_game_mode: %d\n", t_game);
 	seq_printf(m, "touch_sensitivity: %d\n", t_sens);
 	seq_printf(m, "battery_status: %s\n", bat_buf);
@@ -3594,6 +3905,7 @@ static bool pox_manager_key_allowed(const char *key)
 		"mic_gain", "active_mic", "vibrator_strength",
 		"camera_4k60", "camera_log", "torch_brightness",
 		"wakelock_blocker", "overclock", "sensors", "thermal_off",
+		"dc_dim", "thermal_profile", "zram_comp",
 	};
 	int i;
 
@@ -3715,6 +4027,20 @@ static void pox_config_apply_line(const char *key, const char *val_str)
 		pox_sensors_apply(val_str);
 		return;
 	}
+	if (strcmp(key, "zram_comp") == 0) {
+		zram_comp_set(val_str);
+		return;
+	}
+	if (strcmp(key, "dc_dim") == 0 || strcmp(key, "dc_dimming") == 0) {
+		if (!strcasecmp(val_str, "on") || !strcasecmp(val_str, "true"))
+			val = 1;
+		else if (!strcasecmp(val_str, "off") || !strcasecmp(val_str, "false"))
+			val = 0;
+		else if (kstrtoint(val_str, 10, &val) < 0)
+			return;
+		dc_dim_set(val ? 1 : 0);
+		return;
+	}
 
 #ifdef CONFIG_POX_OVERCLOCK
 	/* Two numbers, so it is handled before the single-number keys. */
@@ -3752,6 +4078,8 @@ static void pox_config_apply_line(const char *key, const char *val_str)
 		pox_opp_sag_ceiling_set(val);
 	else if (strcmp(key, "thermal_gradient") == 0)
 		pox_thermal_gradient_set(val);
+	else if (strcmp(key, "thermal_profile") == 0)
+		pox_thermal_profile_set(val);
 	else if (strcmp(key, "hbm_mode") == 0)
 		hbm_mode_set(val);
 	else if (strcmp(key, "torch_brightness") == 0)
@@ -3850,7 +4178,15 @@ static int pox_config_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "battery_esr_mohm=%d\n", pox_battery_esr_get());
 	seq_printf(m, "opp_sag_ceiling=%d\n", pox_opp_sag_ceiling_get());
 	seq_printf(m, "thermal_gradient=%d\n", pox_thermal_gradient_get());
+	seq_printf(m, "thermal_profile=%d\n", pox_thermal_profile_get());
 	seq_printf(m, "hbm_mode=%d\n", hbm_mode_get());
+	seq_printf(m, "dc_dim=%d\n", dc_dim_get());
+	{
+		char zcomp[32];
+
+		if (zram_comp_get(zcomp, sizeof(zcomp)) == 0)
+			seq_printf(m, "zram_comp=%s\n", zcomp);
+	}
 	seq_printf(m, "torch_brightness=%d\n", torch_brightness_get());
 	seq_printf(m, "color_mode=%d\n", get_color_mode());
 	seq_printf(m, "color_reference=%d\n", pox_color_reference_get());
@@ -3956,7 +4292,9 @@ static ssize_t pox_config_sysfs_show(struct kobject *kobj,
 			 "battery_esr_mohm=%d\n"
 			 "opp_sag_ceiling=%d\n"
 			 "thermal_gradient=%d\n"
+			 "thermal_profile=%d\n"
 			 "hbm_mode=%d\n"
+			 "dc_dim=%d\n"
 			 "torch_brightness=%d\n"
 			 "color_mode=%d\n"
 			 "color_reference=%d\n"
@@ -3996,7 +4334,9 @@ static ssize_t pox_config_sysfs_show(struct kobject *kobj,
 			 pox_battery_esr_get(),
 			 pox_opp_sag_ceiling_get(),
 			 pox_thermal_gradient_get(),
+			 pox_thermal_profile_get(),
 			 hbm_mode_get(),
+			 dc_dim_get(),
 			 torch_brightness_get(),
 			 get_color_mode(),
 			 pox_color_reference_get(),
@@ -4135,6 +4475,10 @@ int init_pox_control(struct proc_dir_entry *parent)
 	if (!entry)
 		pr_warn("Failed to create /proc/perfmgr/wakelock_blocker\n");
 
+	entry = proc_create("wakelock_stats", 0444, parent, &wakelock_stats_proc_fops);
+	if (!entry)
+		pr_warn("Failed to create /proc/perfmgr/wakelock_stats\n");
+
 	entry = proc_create("fast_charge", 0644, parent, &fast_charge_proc_fops);
 	if (!entry)
 		pr_warn("Failed to create /proc/perfmgr/fast_charge\n");
@@ -4204,6 +4548,18 @@ int init_pox_control(struct proc_dir_entry *parent)
 	entry = proc_create("thermal_gradient", 0644, parent, &thermal_gradient_proc_fops);
 	if (!entry)
 		pr_warn("Failed to create /proc/perfmgr/thermal_gradient\n");
+
+	entry = proc_create("thermal_profile", 0644, parent, &thermal_profile_proc_fops);
+	if (!entry)
+		pr_warn("Failed to create /proc/perfmgr/thermal_profile\n");
+
+	entry = proc_create("dc_dimming", 0644, parent, &dc_dimming_proc_fops);
+	if (!entry)
+		pr_warn("Failed to create /proc/perfmgr/dc_dimming\n");
+
+	entry = proc_create("zram_tuning", 0644, parent, &zram_tuning_proc_fops);
+	if (!entry)
+		pr_warn("Failed to create /proc/perfmgr/zram_tuning\n");
 
 	entry = proc_create("sched_bore", 0644, parent, &sched_bore_proc_fops);
 	if (!entry)
@@ -4324,6 +4680,18 @@ int init_pox_control(struct proc_dir_entry *parent)
 		pr_warn("Failed to create /sys/kernel/thermal_gradient (ret=%d)\n", ret);
 	else
 		pr_info("/sys/kernel/thermal_gradient created successfully\n");
+
+	ret = sysfs_create_file(kernel_kobj, &thermal_profile_kobj_attr.attr);
+	if (ret)
+		pr_warn("Failed to create /sys/kernel/thermal_profile (ret=%d)\n", ret);
+	else
+		pr_info("/sys/kernel/thermal_profile created successfully\n");
+
+	ret = sysfs_create_file(kernel_kobj, &dc_dim_kobj_attr.attr);
+	if (ret)
+		pr_warn("Failed to create /sys/kernel/dc_dimming (ret=%d)\n", ret);
+	else
+		pr_info("/sys/kernel/dc_dimming created successfully\n");
 
 	ret = sysfs_create_file(kernel_kobj, &sched_bore_kobj_attr.attr);
 	if (ret)

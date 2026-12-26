@@ -2230,6 +2230,55 @@ static void __exit zram_exit(void)
 	destroy_devices();
 }
 
+int zram_pox_set_compressor(int idx, const char *name)
+{
+	struct zram *zram;
+	int ret = 0;
+
+	if (!name || !*name || !zcomp_available_algorithm(name))
+		return -EINVAL;
+
+	mutex_lock(&zram_index_mutex);
+	zram = idr_find(&zram_index_idr, idx);
+	if (!zram) {
+		ret = -ENODEV;
+		goto out;
+	}
+
+	down_write(&zram->init_lock);
+	if (init_done(zram))
+		ret = -EBUSY;
+	else
+		strlcpy(zram->compressor, name, sizeof(zram->compressor));
+	up_write(&zram->init_lock);
+out:
+	mutex_unlock(&zram_index_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(zram_pox_set_compressor);
+
+int zram_pox_get_compressor(int idx, char *buf, size_t len)
+{
+	struct zram *zram;
+	int ret = 0;
+
+	if (!buf || !len)
+		return -EINVAL;
+
+	mutex_lock(&zram_index_mutex);
+	zram = idr_find(&zram_index_idr, idx);
+	if (!zram) {
+		ret = -ENODEV;
+	} else {
+		down_read(&zram->init_lock);
+		strlcpy(buf, zram->compressor, len);
+		up_read(&zram->init_lock);
+	}
+	mutex_unlock(&zram_index_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(zram_pox_get_compressor);
+
 module_init(zram_init);
 module_exit(zram_exit);
 

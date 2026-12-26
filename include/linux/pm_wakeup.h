@@ -29,6 +29,17 @@
 #include <linux/types.h>
 
 struct wake_irq;
+struct seq_file;
+
+/* Dump wakeup source statistics into @m (Pox Manager /proc interface). */
+#ifdef CONFIG_PM_SLEEP
+extern int pox_wakeup_sources_show(struct seq_file *m);
+#else
+static inline int pox_wakeup_sources_show(struct seq_file *m)
+{
+	return -ENODEV;
+}
+#endif
 
 /**
  * struct wakeup_source - Representation of wakeup sources

@@ -20,6 +20,40 @@
 static struct LCM_led_i2c_read_write lcm_led_i2c_read_write = {0};
 
 static struct lm36273_led g_lm36273_led;
+static int pox_dc_dim_enabled;
+
+int lm36273_brightness_set(int level);
+
+/*
+ * Deep-current DC dimming: attenuate the current-DAC code at low levels.
+ * The LM36273 is a current sink (PWM is disabled in BC1), so scaling the
+ * code point lowers the panel current without introducing PWM flicker.
+ */
+static int pox_dc_dim_scale(int value)
+{
+	if (!READ_ONCE(pox_dc_dim_enabled) || value <= 0)
+		return value;
+	value = value * 55 / 100;
+	return value < 1 ? 1 : value;
+}
+
+int pox_lm36273_dc_dim_set(int enable)
+{
+	if (enable != 0 && enable != 1)
+		return -EINVAL;
+	WRITE_ONCE(pox_dc_dim_enabled, enable);
+	if (g_lm36273_led.level > 0)
+		lm36273_brightness_set(g_lm36273_led.level);
+	return 0;
+}
+EXPORT_SYMBOL(pox_lm36273_dc_dim_set);
+
+int pox_lm36273_dc_dim_get(void)
+{
+	return READ_ONCE(pox_dc_dim_enabled);
+}
+EXPORT_SYMBOL(pox_lm36273_dc_dim_get);
+
 static struct lm36273_reg lm36273_regs_conf[] = {
 	{ LP36273_DISP_BC1, 0x60 },/* disable pwm*/
 	{ LP36273_DISP_BC2, 0x85 },/* disable dimming*/
@@ -232,6 +266,7 @@ int lm36273_brightness_set(int level)
 	} else {
 		tmp_bl = bl_level_remap[level];
 	}
+	tmp_bl = pox_dc_dim_scale(tmp_bl);
 	mutex_lock(&g_lm36273_led.lock);
 	pr_debug("%s lsb:0x%x, msb:0x%x\n", __func__, tmp_bl & 0x7, tmp_bl >> 3);
 	lm36273_reg_write_bytes(LP36273_DISP_BB_LSB, tmp_bl & 0x7);
